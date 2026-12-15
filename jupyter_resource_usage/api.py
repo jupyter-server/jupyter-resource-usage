@@ -37,7 +37,7 @@ class ApiHandler(APIHandler):
     # request lands second would measure over a couple of milliseconds, which
     # reads as 0 or as a large spike. Instead a reading is taken at most once
     # per `ResourceUseDisplay.cpu_sample_interval` and served to every request
-    # in between, so all clients see the same value.
+    # in between, so clients that poll within that time see the same value.
     _cpu_lock = threading.Lock()
     _cpu_sample = None
 
