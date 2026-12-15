@@ -113,7 +113,7 @@ const resourceStatusPlugin: JupyterFrontEndPlugin<void> = {
   autoStart: true,
   requires: [ITranslator],
   optional: [IStatusBar, JupyterLab.IInfo, ISettingRegistry],
-  activate: async (
+  activate: (
     app: JupyterFrontEnd,
     translator: ITranslator,
     statusBar: IStatusBar | null,
@@ -121,18 +121,20 @@ const resourceStatusPlugin: JupyterFrontEndPlugin<void> = {
     settingRegistry: ISettingRegistry | null
   ) => {
     const trans = translator.load('jupyter-resource-usage');
-    const model = await getSharedModel(app, info, settingRegistry);
-    const item = new ResourceUsageStatus(trans, model);
+    // JupyterLab shows its shell only once all startup plugins have activated
+    void getSharedModel(app, info, settingRegistry).then((model) => {
+      const item = new ResourceUsageStatus(trans, model);
 
-    if (statusBar) {
-      statusBar.registerStatusItem(resourceStatusPlugin.id, {
-        item,
-        align: 'left',
-        rank: 2,
-        isActive: () => item.model.metricsAvailable,
-        activeStateChanged: item.model.stateChanged,
-      });
-    }
+      if (statusBar) {
+        statusBar.registerStatusItem(resourceStatusPlugin.id, {
+          item,
+          align: 'left',
+          rank: 2,
+          isActive: () => item.model.metricsAvailable,
+          activeStateChanged: item.model.stateChanged,
+        });
+      }
+    });
   },
 };
 
