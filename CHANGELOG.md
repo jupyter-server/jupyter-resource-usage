@@ -2,6 +2,30 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## 1.3.2
+
+([Full Changelog](https://github.com/jupyter-server/jupyter-resource-usage/compare/@jupyter-server/resource-usage@1.3.1...3cd382d7c771775a098ddcdd8a0d985e71f01193))
+
+### Bugs fixed
+
+- Show the same CPU usage in the top bar and the status bar [#282](https://github.com/jupyter-server/jupyter-resource-usage/pull/282) ([@SilviaSWR](https://github.com/SilviaSWR), [@krassowski](https://github.com/krassowski))
+- Run Prometheus CPU sampling in a worker thread [#280](https://github.com/jupyter-server/jupyter-resource-usage/pull/280) ([@SilviaSWR](https://github.com/SilviaSWR), [@MUFFANUJ](https://github.com/MUFFANUJ), [@krassowski](https://github.com/krassowski))
+
+### Maintenance and upkeep improvements
+
+- Fix failing test [#278](https://github.com/jupyter-server/jupyter-resource-usage/pull/278) ([@krassowski](https://github.com/krassowski), [@MUFFANUJ](https://github.com/MUFFANUJ))
+
+### Contributors to this release
+
+The following people contributed discussions, new ideas, code and documentation contributions, and review.
+See [our definition of contributors](https://github-activity.readthedocs.io/en/latest/use/#how-does-this-tool-define-contributions-in-the-reports).
+
+([GitHub contributors page for this release](https://github.com/jupyter-server/jupyter-resource-usage/graphs/contributors?from=2026-11-16&to=2026-12-15&type=c))
+
+@krassowski ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3Akrassowski+updated%3A2026-11-16..2026-12-15&type=Issues)) | @MUFFANUJ ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3AMUFFANUJ+updated%3A2026-11-16..2026-12-15&type=Issues)) | @SilviaSWR ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3ASilviaSWR+updated%3A2026-11-16..2026-12-15&type=Issues))
+
+<!-- <END NEW CHANGELOG ENTRY> -->
+
 ## 1.3.1
 
 ([Full Changelog](https://github.com/jupyter-server/jupyter-resource-usage/compare/@jupyter-server/resource-usage@1.3.0...9b484d047226714701aea5a3fa8de9a220467c47))
@@ -26,8 +50,6 @@ See [our definition of contributors](https://github-activity.readthedocs.io/en/l
 ([GitHub contributors page for this release](https://github.com/jupyter-server/jupyter-resource-usage/graphs/contributors?from=2026-08-11&to=2026-11-16&type=c))
 
 @danifr ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3Adanifr+updated%3A2026-08-11..2026-11-16&type=Issues)) | @krassowski ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3Akrassowski+updated%3A2026-08-11..2026-11-16&type=Issues)) | @MUFFANUJ ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter-resource-usage+involves%3AMUFFANUJ+updated%3A2026-08-11..2026-11-16&type=Issues))
-
-<!-- <END NEW CHANGELOG ENTRY> -->
 
 ## 1.3.0
 
