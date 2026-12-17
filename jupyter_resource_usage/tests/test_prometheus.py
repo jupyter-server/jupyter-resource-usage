@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 from mock import MagicMock
 from mock import patch
-
-from prometheus_client import CollectorRegistry, Gauge
+from prometheus_client import CollectorRegistry
+from prometheus_client import Gauge
 
 from jupyter_resource_usage.config import ResourceUseDisplay
 from jupyter_resource_usage.prometheus import PrometheusHandler
