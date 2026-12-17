@@ -1,11 +1,16 @@
 import asyncio
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 
+import pytest
 from mock import MagicMock
 from mock import patch
 
+from prometheus_client import CollectorRegistry, Gauge
+
+from jupyter_resource_usage.config import ResourceUseDisplay
 from jupyter_resource_usage.prometheus import PrometheusHandler
 
 
@@ -65,3 +70,26 @@ def test_cpu_sampling_does_not_block_event_loop():
 
     handler.TOTAL_CPU_USAGE.set.assert_called_once_with(42.0)
     handler.MAX_CPU_USAGE.set.assert_called_once_with(400.0)
+
+
+@pytest.mark.parametrize(
+    ("cpu_limit", "expected"), [(0.0, 400.0), (1.0, 100.0), (1.5, 150.0)]
+)
+def test_cpu_limit_gauge_uses_percent_of_one_cpu(cpu_limit, expected):
+    metricsloader = MagicMock()
+    metricsloader.config = ResourceUseDisplay(
+        track_cpu_percent=True, cpu_limit=cpu_limit
+    )
+    metricsloader.memory_metrics.return_value = None
+    metricsloader.cpu_metrics.return_value = {"cpu_percent": 42.0, "cpu_count": 4}
+
+    registry = CollectorRegistry()
+    with patch(
+        "jupyter_resource_usage.prometheus.Gauge", partial(Gauge, registry=registry)
+    ):
+        handler = PrometheusHandler(metricsloader)
+
+    asyncio.run(handler())
+
+    assert registry.get_sample_value("max_cpu_usage") == expected
+    assert registry.get_sample_value("total_cpu_usage") == 42.0

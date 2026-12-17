@@ -70,6 +70,6 @@ class PrometheusHandler(Callable):
                     cpu_percent=cpu_metric_values["cpu_percent"]
                 )
             elif self.config.cpu_limit > 0.0:  # cpu_limit is a Float
-                return self.config.cpu_limit
+                return 100.0 * self.config.cpu_limit
             else:
                 return 100.0 * cpu_metric_values["cpu_count"]
