@@ -147,6 +147,11 @@ measurement at most once every `cpu_sample_interval` seconds (2 by default) and 
 measurement to the requests in between, so browser tabs that poll within that time of each other
 show the same value. Keep it below the refresh interval of the clients (5 seconds by default).
 
+With CPU tracking enabled, the Prometheus `total_cpu_usage` and `max_cpu_usage` gauges both use
+percent of one CPU. For example, a configured `cpu_limit` of 1.5 is exposed as a
+`max_cpu_usage` of 150. With no CPU limit configured, the gauge uses the logical CPU count
+multiplied by 100.
+
 ### Disk [partition] Usage
 
 `jupyter-resource-usage` can also track disk usage [of a defined partition] and report the `total` and `used` values as part of the `/api/metrics/v1` response.
