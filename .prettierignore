@@ -5,3 +5,6 @@ node_modules
 
 jupyter_resource_usage/labextension
 jupyter_resource_usage/static
+
+ui-tests/test-results
+ui-tests/playwright-report
