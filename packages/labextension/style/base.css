@@ -21,6 +21,11 @@
   color: var(--jp-ui-font-color3);
 }
 
+.jp-KernelUsage-notAvailable {
+  color: var(--jp-ui-font-color2);
+  font-style: italic;
+}
+
 .jp-KernelUsage-content {
   padding: 10px;
   overflow-y: auto;
