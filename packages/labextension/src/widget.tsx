@@ -193,23 +193,18 @@ const UnavailableReason = (props: {
     </div>
   ) : null;
 
-  // Only mention IPyKernel when the kernel is IPyKernel.
-  let hint: React.ReactNode = null;
-  if (isIPyKernel && reason.reason === 'no_reply') {
-    hint = (
-      <div className="jp-KernelUsage-separator">
-        {trans.__(
-          "Resource usage needs IPyKernel %1 or newer in the kernel's environment.",
-          MIN_IPYKERNEL_VERSION
-        )}
-      </div>
-    );
-  } else if (isIPyKernel && reason.reason === 'not_supported') {
-    hint = (
+  if (reason.reason === 'not_supported') {
+    // The server decided this from its own environment and never asked the
+    // kernel, so the message is about the server, whatever the kernel is.
+    return (
       <>
         <div className="jp-KernelUsage-separator">
+          {trans.__("The Jupyter server doesn't request kernel usage.")}
+        </div>
+        {kernel}
+        <div className="jp-KernelUsage-separator">
           {trans.__(
-            "Resource usage needs IPyKernel %1 or newer, both in the kernel's environment and in the Jupyter server's environment.",
+            "It needs IPyKernel %1 or newer in the Jupyter server's environment.",
             MIN_IPYKERNEL_VERSION
           )}
         </div>
@@ -233,7 +228,15 @@ const UnavailableReason = (props: {
         {trans.__("This kernel doesn't report resource usage.")}
       </div>
       {kernel}
-      {hint}
+      {/* Only mention IPyKernel when the kernel is IPyKernel. */}
+      {isIPyKernel ? (
+        <div className="jp-KernelUsage-separator">
+          {trans.__(
+            "Resource usage needs IPyKernel %1 or newer in the kernel's environment.",
+            MIN_IPYKERNEL_VERSION
+          )}
+        </div>
+      ) : null}
     </>
   );
 };

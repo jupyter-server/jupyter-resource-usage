@@ -138,13 +138,19 @@ test.describe('Kernel Usage panel', () => {
     await page.notebook.createNew();
     await page.sidebar.openTab(PANEL_ID);
 
+    // the server is the cause, so the kernel is not blamed
     await expect(panel(page)).toContainText(
-      "This kernel doesn't report resource usage.",
+      "The Jupyter server doesn't request kernel usage.",
       { timeout: POLL_TIMEOUT }
     );
-    // the test kernel is ipykernel, so the panel says what it needs
+    await expect(panel(page)).toContainText(
+      "It needs IPyKernel 6.9.0 or newer in the Jupyter server's environment."
+    );
     await expect(panel(page)).toContainText(
       "No IPyKernel found in the Jupyter server's environment."
+    );
+    await expect(panel(page)).not.toContainText(
+      "This kernel doesn't report resource usage."
     );
   });
 
