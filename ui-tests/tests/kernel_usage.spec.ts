@@ -189,7 +189,7 @@ test.describe('Kernel Usage panel', () => {
     await page.sidebar.openTab(PANEL_ID);
 
     await expect(panel(page)).toContainText(
-      /The kernel didn't answer in time, it may be busy\. Last values updated \d+ s ago\./,
+      /The kernel didn't answer in time, it may be busy\. Last values updated \d+ seconds? ago\./,
       { timeout: POLL_TIMEOUT }
     );
     await expect(panel(page)).toContainText('Process ID: 4242');
@@ -231,56 +231,6 @@ test.describe('Kernel Usage panel', () => {
     await expect(panel(page)).not.toContainText('Process ID: 1000');
     await expect(panel(page)).not.toContainText('Memory: 1.00 GB');
   });
-
-  test('should not let a late timeout replace a newer reply', async ({
-    page,
-  }) => {
-    let requests = 0;
-    let restarted = false;
-    let lateAnswerSent = false;
-    await page.route(USAGE_ROUTE, async (route) => {
-      requests++;
-      if (restarted) {
-        return route.fulfill({ json: fullReply(2222) });
-      }
-      if (requests === 1) {
-        return route.fulfill({ json: fullReply(1111) });
-      }
-      // sent before the restart, answered after the restarted kernel
-      await sleep(8000);
-      await route.fulfill({ json: timeoutReply(route) });
-      lateAnswerSent = true;
-    });
-
-    await page.notebook.createNew();
-    await page.sidebar.openTab(PANEL_ID);
-    await expect(panel(page)).toContainText('Process ID: 1111', {
-      timeout: POLL_TIMEOUT,
-    });
-    // wait for the request that will answer late
-    await expect.poll(() => requests, { timeout: POLL_TIMEOUT }).toBe(2);
-
-    restarted = true;
-    await page.evaluate(() => {
-      void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
-    });
-    await page.locator('.jp-Dialog .jp-mod-accept').click();
-    await expect(panel(page)).toContainText('Process ID: 2222', {
-      timeout: POLL_TIMEOUT,
-    });
-
-    await expect
-      .poll(() => lateAnswerSent, { timeout: 15000, intervals: [100] })
-      .toBe(true);
-    // The late answer must never show up, not even until the next poll.
-    const stale = panel(page).locator('.jp-KernelUsage-timedOut');
-    for (let i = 0; i < 30; i++) {
-      expect(await stale.count()).toBe(0);
-      await sleep(100);
-    }
-    await expect(panel(page)).toContainText('Process ID: 2222');
-  });
-
   test('should show "Not available" when host usage is turned off', async ({
     page,
   }) => {
@@ -321,29 +271,96 @@ test.describe('Kernel Usage panel', () => {
     );
   });
 
-  test('should clear the values while the kernel restarts', async ({
-    page,
-  }) => {
-    await page.notebook.createNew();
-    await page.sidebar.openTab(PANEL_ID);
-    const pid = panel(page).getByText(/Process ID: \d+/);
-    await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
-    const pidBefore = (await pid.textContent()) as string;
+  test.describe('restart', () => {
+    // Galata's kernel tracking answers the restart call with 201 instead of
+    // 200, so JupyterLab treats the restart as failed and never reconnects
+    // (https://github.com/jupyterlab/jupyterlab/issues/20898). Turn it off.
+    test.use({ kernels: null });
 
-    // hold the restart, so that the restarting state can be checked
-    await page.route(/\/api\/kernels\/[^/]+\/restart/, async (route) => {
-      await sleep(3000);
-      await route.continue();
+    test('should not let a late timeout replace a newer reply', async ({
+      page,
+    }) => {
+      let requests = 0;
+      let restarted = false;
+      let lateAnswerSent = false;
+      await page.route(USAGE_ROUTE, async (route) => {
+        requests++;
+        if (restarted) {
+          return route.fulfill({ json: fullReply(2222) });
+        }
+        if (requests === 1) {
+          return route.fulfill({ json: fullReply(1111) });
+        }
+        // sent before the restart, answered after the restarted kernel
+        await sleep(8000);
+        await route.fulfill({ json: timeoutReply(route) });
+        lateAnswerSent = true;
+      });
+
+      await page.notebook.createNew();
+      await page.sidebar.openTab(PANEL_ID);
+      await expect(panel(page)).toContainText('Process ID: 1111', {
+        timeout: POLL_TIMEOUT,
+      });
+      // wait for the request that will answer late
+      await expect.poll(() => requests, { timeout: POLL_TIMEOUT }).toBe(2);
+
+      restarted = true;
+      await page.evaluate(() => {
+        void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
+      });
+      await page.locator('.jp-Dialog .jp-mod-accept').click();
+      await expect(panel(page)).toContainText('Process ID: 2222', {
+        timeout: POLL_TIMEOUT,
+      });
+
+      await expect
+        .poll(() => lateAnswerSent, { timeout: 15000, intervals: [100] })
+        .toBe(true);
+      // The late answer must never show up, not even until the next poll.
+      const stale = panel(page).locator('.jp-KernelUsage-timedOut');
+      for (let i = 0; i < 30; i++) {
+        expect(await stale.count()).toBe(0);
+        await sleep(100);
+      }
+      await expect(panel(page)).toContainText('Process ID: 2222');
     });
-    await page.evaluate(() => {
-      void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
+
+    test('should clear the values while the kernel restarts', async ({
+      page,
+    }) => {
+      await page.notebook.createNew();
+      await page.sidebar.openTab(PANEL_ID);
+      const pid = panel(page).getByText(/Process ID: \d+/);
+      await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
+      const pidBefore = (await pid.textContent()) as string;
+
+      // hold the restart, so that the restarting state can be checked
+      await page.route(/\/api\/kernels\/[^/]+\/restart/, async (route) => {
+        await sleep(7000);
+        await route.continue();
+      });
+      let requests = 0;
+      page.on('request', (request) => {
+        if (USAGE_ROUTE.test(request.url())) {
+          requests++;
+        }
+      });
+      await page.evaluate(() => {
+        void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
+      });
+      await page.locator('.jp-Dialog .jp-mod-accept').click();
+
+      await expect(panel(page)).toContainText('Kernel restarting…');
+      await expect(panel(page)).not.toContainText(pidBefore);
+      // no requests while the kernel restarts (longer than one 5 s poll)
+      const requestsBefore = requests;
+      await sleep(5500);
+      expect(requests).toBe(requestsBefore);
+      await expect(panel(page)).toContainText('Kernel restarting…');
+
+      await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
+      await expect(pid).not.toHaveText(pidBefore);
     });
-    await page.locator('.jp-Dialog .jp-mod-accept').click();
-
-    await expect(panel(page)).toContainText('Kernel restarting…');
-    await expect(panel(page)).not.toContainText(pidBefore);
-
-    await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
-    await expect(pid).not.toHaveText(pidBefore);
   });
 });

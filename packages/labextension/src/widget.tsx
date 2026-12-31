@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { ReactWidget, ISessionContext } from '@jupyterlab/apputils';
-import { IChangedArgs } from '@jupyterlab/coreutils';
+import { IChangedArgs, Time } from '@jupyterlab/coreutils';
 import { Kernel } from '@jupyterlab/services';
 import type { ServerConnection } from '@jupyterlab/services';
 import { TranslationBundle } from '@jupyterlab/translation';
@@ -58,20 +58,25 @@ const NOT_AVAILABLE_CLASS = 'jp-KernelUsage-notAvailable';
 
 /**
  * Statuses of a restarting kernel. The values of the previous process are
- * cleared, and the panel shows that the kernel is restarting until the restart
- * is over: when the status changes, when the connection to the kernel is back,
- * or when the new process answers.
- *
- * The status alone isn't enough: JupyterLab may get no status message from the
- * new process until it does something, so the status can stay `restarting`
- * for a kernel that is already up. That's why requests are still sent while
- * restarting. Timeouts are ignored then, and answers from the previous
- * process are dropped.
+ * cleared, no requests are sent, and the panel shows that the kernel is
+ * restarting until the restart is over: when JupyterLab has finished the
+ * restart (it then signals a kernel change), or when the status becomes one
+ * that only comes after the server has restarted the kernel (see
+ * `AFTER_RESTART_STATUSES`).
  */
 const RESTARTING_STATUSES: ReadonlySet<Kernel.Status> = new Set<Kernel.Status>([
   'restarting',
   'autorestarting',
 ]);
+
+/**
+ * Statuses that end a restart. JupyterLab sets `unknown` when it reconnects to
+ * the restarted kernel, and only a new process sends `starting`. `busy` and
+ * `idle` don't end it: until the server stops it, the previous process can
+ * still send them, and it would answer a request with its old values.
+ */
+const AFTER_RESTART_STATUSES: ReadonlySet<Kernel.Status> =
+  new Set<Kernel.Status>(['unknown', 'starting']);
 
 /**
  * Statuses of a kernel that is stopping or has stopped: no requests are sent.
@@ -171,14 +176,6 @@ const Bytes = (props: { value: unknown; trans: TranslationBundle }) =>
   ) : (
     <NotAvailable trans={props.trans} />
   );
-
-const formatAge = (ms: number, trans: TranslationBundle): string => {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) {
-    return trans.__('updated %1 s ago', seconds);
-  }
-  return trans.__('updated %1 min ago', Math.floor(seconds / 60));
-};
 
 /**
  * Explains why there is no usage for this kernel at all.
@@ -444,13 +441,13 @@ const KernelUsage = (props: {
   useInterval(() => {
     const kid = kernelIdRef.current;
     // Ask only when there is a kernel, the panel is open, the kernel can
-    // report usage and it isn't stopping or dead. Requests are still sent
-    // while it restarts: the first answer ends the restart. `requestUsage`
+    // report usage and it isn't restarting, stopping or dead. `requestUsage`
     // also skips the kernel if its previous request is still waiting.
     if (
       kid &&
       panel.isVisible &&
       !unavailableRef.current.has(kid) &&
+      !restartingRef.current &&
       !STOPPED_STATUSES.has(kernelStatusRef.current)
     ) {
       requestUsage(kid);
@@ -471,26 +468,15 @@ const KernelUsage = (props: {
       // A newer reply was already shown, or the kernel restarted since.
       return;
     }
-    if (STOPPED_STATUSES.has(kernelStatusRef.current)) {
+    if (
+      restartingRef.current ||
+      STOPPED_STATUSES.has(kernelStatusRef.current)
+    ) {
       return;
     }
     lastAppliedRef.current.set(kid, requestId);
 
     const content = data?.content;
-    const failed =
-      typeof content !== 'object' ||
-      content === null ||
-      content.reason === 'timeout' ||
-      content.reason === 'request_failed';
-    if (restartingRef.current) {
-      if (failed) {
-        // The new process may not be up yet.
-        return;
-      }
-      // The new process answered: the restart is over.
-      restartingRef.current = false;
-      setRestarting(false);
-    }
     if (typeof content !== 'object' || content === null) {
       setReason({ reason: 'request_failed' });
       return;
@@ -607,7 +593,7 @@ const KernelUsage = (props: {
       setReason(unavailable);
     } else {
       setReason({ reason: 'loading' });
-      if (!STOPPED_STATUSES.has(status)) {
+      if (!restartingRef.current && !STOPPED_STATUSES.has(status)) {
         requestUsage(kid);
       }
     }
@@ -630,10 +616,6 @@ const KernelUsage = (props: {
       setReason(unavailable);
     } else {
       setReason({ reason: 'loading' });
-      // A request sent during the restart can wait for the server's full
-      // timeout. Drop it (its late answer is ignored) so that we can ask now.
-      inFlightRef.current.delete(kid);
-      lastAppliedRef.current.set(kid, lastRequestRef.current);
       requestUsage(kid);
     }
   };
@@ -657,15 +639,7 @@ const KernelUsage = (props: {
     } else if (STOPPED_STATUSES.has(status)) {
       setUsage(undefined);
       resetKernel(kid);
-    } else if (restartingRef.current) {
-      finishRestart(kid);
-    }
-  };
-
-  const updateConnectionStatus = (status: Kernel.ConnectionStatus) => {
-    const kid = kernelIdRef.current;
-    // JupyterLab reconnects to the kernel once it has restarted.
-    if (kid && status === 'connected' && restartingRef.current) {
+    } else if (restartingRef.current && AFTER_RESTART_STATUSES.has(status)) {
       finishRestart(kid);
     }
   };
@@ -691,12 +665,6 @@ const KernelUsage = (props: {
     ) => {
       updateStatus(context, status);
     };
-    const onConnectionStatusChanged = (
-      _: ISessionContext,
-      status: Kernel.ConnectionStatus
-    ) => {
-      updateConnectionStatus(status);
-    };
 
     const onCurrentChanged = (
       _: KernelWidgetTracker,
@@ -709,7 +677,6 @@ const KernelUsage = (props: {
       if (current) {
         current.kernelChanged.disconnect(onKernelChanged);
         current.statusChanged.disconnect(onStatusChanged);
-        current.connectionStatusChanged.disconnect(onConnectionStatusChanged);
       }
       current = context;
       if (!context) {
@@ -721,7 +688,6 @@ const KernelUsage = (props: {
       }
       context.kernelChanged.connect(onKernelChanged);
       context.statusChanged.connect(onStatusChanged);
-      context.connectionStatusChanged.connect(onConnectionStatusChanged);
       showKernel(context, context.session?.kernel);
     };
 
@@ -732,7 +698,6 @@ const KernelUsage = (props: {
       if (current) {
         current.kernelChanged.disconnect(onKernelChanged);
         current.statusChanged.disconnect(onStatusChanged);
-        current.connectionStatusChanged.disconnect(onConnectionStatusChanged);
       }
     };
   }, [props.tracker]);
@@ -800,13 +765,13 @@ const KernelUsage = (props: {
   let status: React.ReactNode = null;
   if (usage && blankStateReason?.reason === 'timeout') {
     status = trans.__(
-      "The kernel didn't answer in time, it may be busy. Last values %1.",
-      formatAge(Date.now() - usage.timestamp.getTime(), trans)
+      "The kernel didn't answer in time, it may be busy. Last values updated %1.",
+      Time.formatHuman(usage.timestamp)
     );
   } else if (usage && blankStateReason?.reason === 'request_failed') {
     status = trans.__(
-      "Couldn't get kernel usage from the server. Last values %1.",
-      formatAge(Date.now() - usage.timestamp.getTime(), trans)
+      "Couldn't get kernel usage from the server. Last values updated %1.",
+      Time.formatHuman(usage.timestamp)
     );
   } else if (blankStateReason?.reason === 'timeout') {
     status = trans.__("The kernel didn't answer in time, it may be busy.");
