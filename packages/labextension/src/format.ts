@@ -17,6 +17,14 @@ export const MEMORY_UNIT_LIMITS: {
   PB: 1125899906842624,
 };
 
+/**
+ * Whether a value is a real number (not missing, `NaN` or infinite).
+ * Use it on values that come from the server, which TypeScript can't check.
+ */
+export function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 export function formatForDisplay(
   numBytes: number | undefined,
   units?: MemoryUnit | undefined

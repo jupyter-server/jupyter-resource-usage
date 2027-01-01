@@ -169,3 +169,9 @@ or that trigger any bugs that you have fixed to catch regressions. `pytest` is u
 ```bash
 python -m pytest -vvv jupyter_resource_usage
 ```
+
+### Integration tests
+
+The JupyterLab extension is tested with [Playwright](https://playwright.dev/docs/intro)
+and [Galata](https://github.com/jupyterlab/jupyterlab/tree/main/galata). The tests are in the
+[`ui-tests`](./ui-tests) folder, which explains how to run, write and debug them.
