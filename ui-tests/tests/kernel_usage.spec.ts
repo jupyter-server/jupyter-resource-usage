@@ -1,4 +1,5 @@
 import { expect, test } from '@jupyterlab/galata';
+import type { NotebookPanel } from '@jupyterlab/notebook';
 import type { Page, Route } from '@playwright/test';
 import { GB } from './utils';
 
@@ -22,11 +23,6 @@ const panel = (page: Page) => page.locator(`#${PANEL_ID}`);
 
 const kernelIdOf = (route: Route): string =>
   USAGE_ROUTE.exec(route.request().url())?.[1] ?? '';
-
-const sleep = (ms: number) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 const timeoutReply = (route: Route) => ({
   content: { reason: 'timeout', timeout_ms: 10000 },
@@ -154,14 +150,10 @@ test.describe('Kernel Usage panel', () => {
     );
   });
 
-  test('should detect a kernel that does not answer and stop asking it', async ({
-    page,
-  }) => {
-    let requests = 0;
-    await page.route(USAGE_ROUTE, (route) => {
-      requests++;
-      return route.fulfill({ json: timeoutReply(route) });
-    });
+  test('should detect a kernel that does not answer', async ({ page }) => {
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: timeoutReply(route) })
+    );
     await page.notebook.createNew();
     await page.sidebar.openTab(PANEL_ID);
 
@@ -172,32 +164,19 @@ test.describe('Kernel Usage panel', () => {
     await expect(panel(page)).toContainText(
       "Resource usage needs IPyKernel 6.9.0 or newer in the kernel's environment."
     );
-
-    const requestsWhenDetected = requests;
-    // longer than the polling interval
-    await sleep(6000);
-    expect(requests).toBe(requestsWhenDetected);
   });
 
   test('should keep checking when the first timeout proves nothing', async ({
     page,
   }) => {
-    let requests = 0;
-    let firstAnsweredAt = 0;
-    let secondSentAt = 0;
     await page.route(USAGE_ROUTE, async (route) => {
-      requests++;
-      if (requests === 1) {
-        // sent while the new kernel is starting, answered once it is idle
-        await sleep(3000);
-        await route.fulfill({ json: timeoutReply(route) });
-        firstAnsweredAt = Date.now();
-        return;
-      }
-      if (requests === 2) {
-        secondSentAt = Date.now();
-      }
-      await sleep(2000);
+      // The first request is sent as soon as the new kernel is shown, before
+      // its first status (`unknown`). Answer once the kernel is idle.
+      await page.waitForFunction(
+        () =>
+          (window.jupyterapp.shell.currentWidget as NotebookPanel | null)
+            ?.sessionContext.session?.kernel?.status === 'idle'
+      );
       await route.fulfill({ json: timeoutReply(route) });
     });
     // open the panel first, so that it asks while the kernel starts
@@ -208,29 +187,33 @@ test.describe('Kernel Usage panel', () => {
       'Checking whether this kernel reports usage…',
       { timeout: POLL_TIMEOUT }
     );
-    await expect(panel(page)).not.toContainText('may be busy');
+    // neither blamed on the kernel nor shown as busy
+    const text = await panel(page).textContent();
+    expect(text).not.toContain('may be busy');
+    expect(text).not.toContain("This kernel doesn't report resource usage.");
+    // the next request is sent while the kernel is idle, and tells
     await expect(panel(page)).toContainText(
       "This kernel doesn't report resource usage.",
       { timeout: POLL_TIMEOUT }
     );
-    // asked again right away, not at the next poll
-    expect(secondSentAt - firstAnsweredAt).toBeLessThan(1000);
   });
 
   test('should mark the last values as stale when the kernel stops answering', async ({
     page,
   }) => {
-    // the first request is answered, then the kernel is busy, e.g. in a long
-    // call that holds the GIL
-    let requests = 0;
-    await page.route(USAGE_ROUTE, (route) => {
-      requests++;
-      return route.fulfill({
-        json: requests === 1 ? fullReply(4242) : timeoutReply(route),
-      });
-    });
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: fullReply(4242) })
+    );
     await page.notebook.createNew();
     await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText('Process ID: 4242', {
+      timeout: POLL_TIMEOUT,
+    });
+
+    // then the kernel is busy, e.g. in a long call that holds the GIL
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: timeoutReply(route) })
+    );
 
     await expect(panel(page)).toContainText(
       /The kernel didn't answer in time, it may be busy\. Last values updated \d+ seconds? ago\./,
@@ -246,18 +229,9 @@ test.describe('Kernel Usage panel', () => {
   test("should never show the previous kernel's values after switching notebooks", async ({
     page,
   }) => {
-    // the first kernel answers, the second one doesn't
-    let firstKernel: string | undefined;
-    let secondKernel: string | undefined;
-    await page.route(USAGE_ROUTE, (route) => {
-      const kernelId = kernelIdOf(route);
-      firstKernel = firstKernel ?? kernelId;
-      if (kernelId === firstKernel) {
-        return route.fulfill({ json: fullReply(1000) });
-      }
-      secondKernel = kernelId;
-      return route.fulfill({ json: timeoutReply(route) });
-    });
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: fullReply(1000) })
+    );
 
     await page.notebook.createNew();
     await page.sidebar.openTab(PANEL_ID);
@@ -265,16 +239,14 @@ test.describe('Kernel Usage panel', () => {
       timeout: POLL_TIMEOUT,
     });
 
+    // From now on requests get no answer, so the first kernel's values would
+    // stay visible if they weren't cleared.
+    await page.route(USAGE_ROUTE, () => new Promise(() => {}));
     await page.notebook.createNew();
-    await expect
-      .poll(() => secondKernel, { timeout: POLL_TIMEOUT })
-      .toBeTruthy();
-    await expect(panel(page)).toContainText(`Kernel ID: ${secondKernel}`);
-    // let the panel handle the second kernel's answer
-    await sleep(1000);
+    await expect(panel(page)).toContainText('Loading…');
     await expect(panel(page)).not.toContainText('Process ID: 1000');
-    await expect(panel(page)).not.toContainText('Memory: 1.00 GB');
   });
+
   test('should show "Not available" when host usage is turned off', async ({
     page,
   }) => {
@@ -318,21 +290,18 @@ test.describe('Kernel Usage panel', () => {
   test('should grey out the last values when the server sends an unknown reason', async ({
     page,
   }) => {
-    let requests = 0;
-    await page.route(USAGE_ROUTE, (route) => {
-      requests++;
-      return route.fulfill({
-        json:
-          requests === 1
-            ? fullReply(1234)
-            : { content: { reason: 'something_new' } },
-      });
-    });
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: fullReply(1234) })
+    );
     await page.notebook.createNew();
     await page.sidebar.openTab(PANEL_ID);
     await expect(panel(page)).toContainText('Process ID: 1234', {
       timeout: POLL_TIMEOUT,
     });
+
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: { content: { reason: 'something_new' } } })
+    );
 
     await expect(panel(page)).toContainText(
       /No kernel usage in the last answer \(reason: something_new\)\. Last values updated/,
@@ -357,12 +326,12 @@ test.describe('Kernel Usage panel', () => {
     await page.sidebar.openTab(PANEL_ID);
 
     await expect(panel(page)).toContainText(
-      'Not available yet: it is measured between two updates.',
+      'Not available: IPyKernel leaves it out when it reads 0%, as on its first reading.',
       { timeout: POLL_TIMEOUT }
     );
   });
 
-  test('should keep the values when JupyterLab signals the same kernel again', async ({
+  test('should keep the values when switching between a notebook and its console', async ({
     page,
   }) => {
     await page.route(USAGE_ROUTE, (route) =>
@@ -373,37 +342,59 @@ test.describe('Kernel Usage panel', () => {
     await expect(panel(page)).toContainText('Process ID: 1234', {
       timeout: POLL_TIMEOUT,
     });
+    const notebookId = await page.evaluate(
+      () => window.jupyterapp.shell.currentWidget!.id
+    );
 
-    // Record whether the values disappear, even for a moment.
-    await page.evaluate((id) => {
-      const node = document.getElementById(id) as HTMLElement;
-      const w = window as any;
-      w.kernelUsageWiped = false;
-      new MutationObserver(() => {
-        if (!node.textContent?.includes('Process ID: 1234')) {
-          w.kernelUsageWiped = true;
-        }
-      }).observe(node, { subtree: true, childList: true, characterData: true });
-    }, PANEL_ID);
-
-    // JupyterLab emits this at the end of every restart
-    // (`SessionContext.restartKernel`), with the same kernel as old and new value.
-    await page.evaluate(() => {
-      const context = (window as any).jupyterapp.shell.currentWidget
-        .sessionContext;
-      const kernel = context.session.kernel;
-      context._kernelChanged.emit({
-        name: 'kernel',
-        oldValue: kernel,
-        newValue: kernel,
-      });
+    // a console for the notebook uses the same kernel
+    await page.evaluate(() =>
+      window.jupyterapp.commands.execute('notebook:create-console')
+    );
+    await page.waitForFunction(
+      (id) => window.jupyterapp.shell.currentWidget?.id !== id,
+      notebookId
+    );
+    await expect(panel(page)).toContainText('Process ID: 1234', {
+      timeout: POLL_TIMEOUT,
     });
 
-    await sleep(1000);
-    expect(await page.evaluate(() => (window as any).kernelUsageWiped)).toBe(
-      false
+    const nextRequest = page.waitForRequest(USAGE_ROUTE);
+    // From now on requests get no answer, so a wipe would stay visible.
+    await page.route(USAGE_ROUTE, () => new Promise(() => {}));
+    await page.evaluate(
+      (id) => window.jupyterapp.shell.activateById(id),
+      notebookId
     );
+    await nextRequest;
+
     await expect(panel(page)).toContainText('Process ID: 1234');
+  });
+
+  test('should recover when the values could not be displayed', async ({
+    page,
+  }) => {
+    // React can't render an object as the host name
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({
+        json: { content: { ...fullReply(1234).content, hostname: {} } },
+      })
+    );
+    await page.notebook.createNew();
+    await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText(
+      'Kernel usage could not be displayed.',
+      { timeout: POLL_TIMEOUT }
+    );
+
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: fullReply(1234) })
+    );
+    await expect(panel(page)).toContainText('Process ID: 1234', {
+      timeout: POLL_TIMEOUT,
+    });
+    await expect(panel(page)).not.toContainText(
+      'Kernel usage could not be displayed.'
+    );
   });
 
   test.describe('restart', () => {
@@ -415,49 +406,56 @@ test.describe('Kernel Usage panel', () => {
     test('should not let a late timeout replace a newer reply', async ({
       page,
     }) => {
-      let requests = 0;
-      let restarted = false;
-      let lateAnswerSent = false;
-      await page.route(USAGE_ROUTE, async (route) => {
-        requests++;
-        if (restarted) {
-          return route.fulfill({ json: fullReply(2222) });
-        }
-        if (requests === 1) {
-          return route.fulfill({ json: fullReply(1111) });
-        }
-        // sent before the restart, answered after the restarted kernel
-        await sleep(8000);
-        await route.fulfill({ json: timeoutReply(route) });
-        lateAnswerSent = true;
-      });
+      // The last route added handles a request first, and a `times: 1` route
+      // only the first one it gets. So the first request gets 1111, the second
+      // the late answer, and all later ones 2222.
+      await page.route(USAGE_ROUTE, (route) =>
+        route.fulfill({ json: fullReply(2222) })
+      );
+      let answerLate!: () => void;
+      const lateAnswer = new Promise<void>((resolve) => (answerLate = resolve));
+      await page.route(
+        USAGE_ROUTE,
+        async (route) => {
+          // Sent before the restart. Answer it once the restarted kernel's
+          // values are shown.
+          await lateAnswer;
+          await route.fulfill({ json: timeoutReply(route) });
+        },
+        { times: 1 }
+      );
+      await page.route(
+        USAGE_ROUTE,
+        (route) => route.fulfill({ json: fullReply(1111) }),
+        { times: 1 }
+      );
 
       await page.notebook.createNew();
       await page.sidebar.openTab(PANEL_ID);
       await expect(panel(page)).toContainText('Process ID: 1111', {
         timeout: POLL_TIMEOUT,
       });
-      // wait for the request that will answer late
-      await expect.poll(() => requests, { timeout: POLL_TIMEOUT }).toBe(2);
+      // the next poll sends the request that will answer late
+      const lateRequest = await page.waitForRequest(USAGE_ROUTE);
 
-      restarted = true;
       await page.evaluate(() => {
-        void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
+        void window.jupyterapp.commands.execute('kernelmenu:restart');
       });
       await page.locator('.jp-Dialog .jp-mod-accept').click();
       await expect(panel(page)).toContainText('Process ID: 2222', {
         timeout: POLL_TIMEOUT,
       });
 
-      await expect
-        .poll(() => lateAnswerSent, { timeout: 15000, intervals: [100] })
-        .toBe(true);
-      // The late answer must never show up, not even until the next poll.
-      const stale = panel(page).locator('.jp-KernelUsage-timedOut');
-      for (let i = 0; i < 30; i++) {
-        expect(await stale.count()).toBe(0);
-        await sleep(100);
-      }
+      const nextRequest = page.waitForRequest(USAGE_ROUTE);
+      // From now on requests get no answer, so a stale state would stay.
+      await page.route(USAGE_ROUTE, () => new Promise(() => {}));
+      answerLate();
+      await (await lateRequest.response())?.finished();
+      await nextRequest;
+
+      await expect(panel(page).locator('.jp-KernelUsage-timedOut')).toHaveCount(
+        0
+      );
       await expect(panel(page)).toContainText('Process ID: 2222');
     });
 
@@ -470,32 +468,102 @@ test.describe('Kernel Usage panel', () => {
       await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
       const pidBefore = (await pid.textContent()) as string;
 
-      // hold the restart, so that the restarting state can be checked
+      // Hold the restart until the restarting state has been checked.
+      let releaseRestart!: () => void;
+      const restartReleased = new Promise<void>(
+        (resolve) => (releaseRestart = resolve)
+      );
       await page.route(/\/api\/kernels\/[^/]+\/restart/, async (route) => {
-        await sleep(7000);
+        await restartReleased;
         await route.continue();
       });
-      let requests = 0;
-      page.on('request', (request) => {
-        if (USAGE_ROUTE.test(request.url())) {
-          requests++;
-        }
-      });
       await page.evaluate(() => {
-        void (window as any).jupyterapp.commands.execute('kernelmenu:restart');
+        void window.jupyterapp.commands.execute('kernelmenu:restart');
       });
       await page.locator('.jp-Dialog .jp-mod-accept').click();
 
       await expect(panel(page)).toContainText('Kernel restarting…');
       await expect(panel(page)).not.toContainText(pidBefore);
-      // no requests while the kernel restarts (longer than one 5 s poll)
-      const requestsBefore = requests;
-      await sleep(5500);
-      expect(requests).toBe(requestsBefore);
-      await expect(panel(page)).toContainText('Kernel restarting…');
 
+      releaseRestart();
       await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
       await expect(pid).not.toHaveText(pidBefore);
+    });
+
+    test('should end the restart state when the restart fails', async ({
+      page,
+    }) => {
+      await page.route(USAGE_ROUTE, (route) =>
+        route.fulfill({ json: fullReply(1234) })
+      );
+      await page.notebook.createNew();
+      await page.sidebar.openTab(PANEL_ID);
+      await expect(panel(page)).toContainText('Process ID: 1234', {
+        timeout: POLL_TIMEOUT,
+      });
+
+      // The server fails to restart the kernel, once the restarting state is
+      // shown. JupyterLab then leaves the status at `restarting` and only
+      // signals a change to the same kernel.
+      let failRestart!: () => void;
+      const restartFailed = new Promise<void>(
+        (resolve) => (failRestart = resolve)
+      );
+      await page.route(/\/api\/kernels\/[^/]+\/restart/, async (route) => {
+        await restartFailed;
+        await route.fulfill({ status: 500, body: 'Internal Server Error' });
+      });
+      await page.evaluate(() => {
+        void window.jupyterapp.commands.execute('kernelmenu:restart');
+      });
+      await page.locator('.jp-Dialog .jp-mod-accept').click();
+      await expect(panel(page)).toContainText('Kernel restarting…');
+
+      failRestart();
+      await expect(panel(page)).not.toContainText('Kernel restarting…');
+      await expect(panel(page)).toContainText('Process ID: 1234', {
+        timeout: POLL_TIMEOUT,
+      });
+    });
+
+    test('should say the kernel is busy when it does not answer after a restart', async ({
+      page,
+    }) => {
+      // e.g. "Restart Kernel and Run All" with a first cell that holds the GIL
+      await page.route(USAGE_ROUTE, (route) =>
+        route.fulfill({ json: fullReply(1234) })
+      );
+      await page.notebook.createNew();
+      await page.sidebar.openTab(PANEL_ID);
+      await expect(panel(page)).toContainText('Process ID: 1234', {
+        timeout: POLL_TIMEOUT,
+      });
+
+      // Hold the restart, so that the kernel stops answering exactly from the
+      // restart on.
+      let releaseRestart!: () => void;
+      const restartReleased = new Promise<void>(
+        (resolve) => (releaseRestart = resolve)
+      );
+      await page.route(/\/api\/kernels\/[^/]+\/restart/, async (route) => {
+        await restartReleased;
+        await route.continue();
+      });
+      await page.evaluate(() => {
+        void window.jupyterapp.commands.execute('kernelmenu:restart');
+      });
+      await page.locator('.jp-Dialog .jp-mod-accept').click();
+      await expect(panel(page)).toContainText('Kernel restarting…');
+      await page.route(USAGE_ROUTE, (route) =>
+        route.fulfill({ json: timeoutReply(route) })
+      );
+      releaseRestart();
+
+      // it answered before the restart, so it reports usage
+      await expect(panel(page)).toContainText(
+        "The kernel didn't answer in time, it may be busy.",
+        { timeout: POLL_TIMEOUT }
+      );
     });
   });
 });

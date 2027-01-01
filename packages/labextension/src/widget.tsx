@@ -60,10 +60,9 @@ const NOT_AVAILABLE_CLASS = 'jp-KernelUsage-notAvailable';
 /**
  * Statuses of a restarting kernel. The values of the previous process are
  * cleared, no requests are sent, and the panel shows that the kernel is
- * restarting until the restart is over: when JupyterLab has finished the
- * restart (it then signals a kernel change), or when the status becomes one
- * that only comes after the server has restarted the kernel (see
- * `AFTER_RESTART_STATUSES`).
+ * restarting until the restart is over: when the status becomes one of
+ * `AFTER_RESTART_STATUSES`, or when JupyterLab has finished the restart,
+ * whether it worked or not (it then signals a change to the same kernel).
  */
 const RESTARTING_STATUSES: ReadonlySet<Kernel.Status> = new Set<Kernel.Status>([
   'restarting',
@@ -71,10 +70,11 @@ const RESTARTING_STATUSES: ReadonlySet<Kernel.Status> = new Set<Kernel.Status>([
 ]);
 
 /**
- * Statuses that end a restart. JupyterLab sets `unknown` when it reconnects to
- * the restarted kernel, and only a new process sends `starting`. `busy` and
- * `idle` don't end it: until the server stops it, the previous process can
- * still send them, and it would answer a request with its old values.
+ * Statuses that end a restart. After a successful restart JupyterLab
+ * reconnects to the kernel and sets `unknown`, and the new process sends
+ * `starting`. `busy` and `idle` don't end it: until the server stops it, the
+ * previous process can still send them, and it would answer a request with
+ * its old values.
  */
 const AFTER_RESTART_STATUSES: ReadonlySet<Kernel.Status> =
   new Set<Kernel.Status>(['unknown', 'starting']);
@@ -306,13 +306,13 @@ const UsageDetails = (props: {
           </h4>
           <div className="jp-KernelUsage-separator">
             {!isNumber(usage.host_cpu_percent) ? (
-              // IPyKernel measures host CPU between two requests, and leaves
-              // the value out of its first answer (psutil then reads 0.0).
+              // IPyKernel leaves the value out whenever psutil reads 0.0, which
+              // it always does on its first reading after the kernel starts.
               // With psutil working, host memory is there.
               isIPyKernel && hasMemory ? (
                 <span className={NOT_AVAILABLE_CLASS}>
                   {trans.__(
-                    'Not available yet: it is measured between two updates.'
+                    'Not available: IPyKernel leaves it out when it reads 0%, as on its first reading.'
                   )}
                 </span>
               ) : (
@@ -453,7 +453,8 @@ const KernelUsage = (props: {
   const inFlightRef = useRef(new Map<string, number>());
   // Kernels that don't report usage. No more requests are sent to them.
   const unavailableRef = useRef(new Map<string, NoUsageReason.Unavailable>());
-  // Kernels that answered at least once since they (re)started.
+  // Kernels that answered at least once. Kept when a kernel restarts: it is
+  // the same kernel, so a timeout after the restart means it is busy.
   const repliedRef = useRef(new Set<string>());
 
   // The last answer had no values, so the ones shown are from an older answer.
@@ -540,12 +541,9 @@ const KernelUsage = (props: {
             setReason(reason);
             return;
           }
-          // It wasn't idle when asked, so this proves nothing. If it is idle
-          // now, ask again right away instead of at the next poll.
+          // It wasn't idle when asked, so this proves nothing: ask again at
+          // the next poll.
           setReason({ reason: 'checking' });
-          if (kernelStatusRef.current === 'idle' && canAsk(kid)) {
-            requestUsage(kid);
-          }
           return;
         }
         // Keep the last values: they are shown as stale, with their age.
@@ -572,7 +570,6 @@ const KernelUsage = (props: {
     const requestId = ++lastRequestRef.current;
     const statusWhenSent = kernelStatusRef.current;
     inFlightRef.current.set(kid, requestId);
-    // Before applying the reply, so that `applyReply` can ask again.
     const done = () => {
       if (inFlightRef.current.get(kid) === requestId) {
         inFlightRef.current.delete(kid);
@@ -594,10 +591,10 @@ const KernelUsage = (props: {
   };
 
   /**
-   * Forget everything about the previous process of a (re)starting kernel.
+   * Forget the requests and the guess about the previous process of a
+   * (re)starting kernel.
    */
   const resetKernel = (kid: string) => {
-    repliedRef.current.delete(kid);
     inFlightRef.current.delete(kid);
     // Replies to requests sent before now belong to the previous process.
     lastAppliedRef.current.set(kid, lastRequestRef.current);
@@ -612,10 +609,15 @@ const KernelUsage = (props: {
     kernel: Kernel.IKernelConnection | null | undefined
   ) => {
     const kid = kernel?.id;
-    kernelIdRef.current = kid;
-    setKernelId(kid);
     setPath(context.session?.model.path);
     setKernelName(context.kernelDisplayName);
+    if (kid && kid === kernelIdRef.current) {
+      // Another widget with the same kernel, e.g. a notebook and its console:
+      // keep the values and the state of the kernel.
+      return;
+    }
+    kernelIdRef.current = kid;
+    setKernelId(kid);
     setIsIPyKernel(undefined);
     // Never show the values of another kernel.
     setUsage(undefined);
@@ -702,9 +704,11 @@ const KernelUsage = (props: {
       const kernel = args.newValue;
       if (kernel && kernel.id === kernelIdRef.current) {
         // JupyterLab signals a change to the same kernel when it has finished
-        // a restart. Keep the values of the restarted kernel: only end the
-        // restart, if a status hasn't ended it already.
-        if (restartingRef.current && !RESTARTING_STATUSES.has(kernel.status)) {
+        // a restart, whether it worked or not. If the restart failed, the
+        // status can still be `restarting`, and nothing else would end it.
+        // Keep the values of the restarted kernel: only end the restart, if a
+        // status hasn't ended it already.
+        if (restartingRef.current) {
           kernelStatusRef.current = kernel.status;
           setKernelStatus(kernel.status);
           if (STOPPED_STATUSES.has(kernel.status)) {
