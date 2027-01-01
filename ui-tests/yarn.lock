@@ -323,6 +323,7 @@ __metadata:
   resolution: "@jupyter-server/resource-usage-ui-tests@workspace:."
   dependencies:
     "@jupyterlab/galata": ^5.0.5
+    "@jupyterlab/notebook": ^4.0.0
     "@playwright/test": ^1.60.0
   languageName: unknown
   linkType: soft
@@ -860,7 +861,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/notebook@npm:^4.7.0":
+"@jupyterlab/notebook@npm:^4.0.0, @jupyterlab/notebook@npm:^4.7.0":
   version: 4.7.0
   resolution: "@jupyterlab/notebook@npm:4.7.0"
   dependencies:

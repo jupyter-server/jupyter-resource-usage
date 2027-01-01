@@ -15,7 +15,12 @@ const PANEL_ID = 'kernelusage-panel-id';
 const USAGE_ROUTE = /\/api\/metrics\/v1\/kernel_usage\/get_usage\/([^/?]+)/;
 
 /**
- * The panel polls every 5 s, so give assertions that wait for a poll more time.
+ * The panel polls every 5 s.
+ */
+const POLL_INTERVAL = 5000;
+
+/**
+ * Give assertions that wait for a poll more time.
  */
 const POLL_TIMEOUT = 15000;
 
@@ -150,7 +155,18 @@ test.describe('Kernel Usage panel', () => {
     );
   });
 
-  test('should detect a kernel that does not answer', async ({ page }) => {
+  test('should detect a kernel that does not answer and stop asking it', async ({
+    page,
+  }) => {
+    // Control the polling timer.
+    await page.clock.install();
+    await page.reload();
+    let usageRequests = 0;
+    page.on('request', (request) => {
+      if (USAGE_ROUTE.test(request.url())) {
+        usageRequests++;
+      }
+    });
     await page.route(USAGE_ROUTE, (route) =>
       route.fulfill({ json: timeoutReply(route) })
     );
@@ -164,6 +180,13 @@ test.describe('Kernel Usage panel', () => {
     await expect(panel(page)).toContainText(
       "Resource usage needs IPyKernel 6.9.0 or newer in the kernel's environment."
     );
+
+    const requestsBefore = usageRequests;
+    await page.clock.runFor(2 * POLL_INTERVAL);
+    // The polls send their requests right away, so once this later request is
+    // done, theirs have been seen.
+    await page.evaluate(() => fetch('/api/status'));
+    expect(usageRequests).toBe(requestsBefore);
   });
 
   test('should keep checking when the first timeout proves nothing', async ({
@@ -459,13 +482,24 @@ test.describe('Kernel Usage panel', () => {
       await expect(panel(page)).toContainText('Process ID: 2222');
     });
 
-    test('should clear the values while the kernel restarts', async ({
+    test('should clear the values and stop asking while the kernel restarts', async ({
       page,
     }) => {
+      // Control the polling timer.
+      await page.clock.install();
+      await page.reload();
+      let usageRequests = 0;
+      page.on('request', (request) => {
+        if (USAGE_ROUTE.test(request.url())) {
+          usageRequests++;
+        }
+      });
       await page.notebook.createNew();
       await page.sidebar.openTab(PANEL_ID);
       const pid = panel(page).getByText(/Process ID: \d+/);
-      await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
+      await expect(pid).toHaveText(/Process ID: \d+/, {
+        timeout: POLL_TIMEOUT,
+      });
       const pidBefore = (await pid.textContent()) as string;
 
       // Hold the restart until the restarting state has been checked.
@@ -485,8 +519,17 @@ test.describe('Kernel Usage panel', () => {
       await expect(panel(page)).toContainText('Kernel restarting…');
       await expect(panel(page)).not.toContainText(pidBefore);
 
+      const requestsBefore = usageRequests;
+      await page.clock.runFor(2 * POLL_INTERVAL);
+      // The polls send their requests right away, so once this later request
+      // is done, theirs have been seen.
+      await page.evaluate(() => fetch('/api/status'));
+      expect(usageRequests).toBe(requestsBefore);
+
       releaseRestart();
-      await expect(pid).toBeVisible({ timeout: POLL_TIMEOUT });
+      await expect(pid).toHaveText(/Process ID: \d+/, {
+        timeout: POLL_TIMEOUT,
+      });
       await expect(pid).not.toHaveText(pidBefore);
     });
 
