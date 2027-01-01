@@ -205,28 +205,33 @@ const UnavailableReason = (props: {
   if (reason.reason === 'not_supported') {
     // The server decided this from its own environment and never asked the
     // kernel, so the message is about the server, whatever the kernel is.
+    // Only mention IPyKernel when the kernel is IPyKernel.
     return (
       <>
         <div className="jp-KernelUsage-separator">
           {trans.__("The Jupyter server doesn't request kernel usage.")}
         </div>
         {kernel}
-        <div className="jp-KernelUsage-separator">
-          {trans.__(
-            "It needs IPyKernel %1 or newer in the Jupyter server's environment.",
-            MIN_IPYKERNEL_VERSION
-          )}
-        </div>
-        <div className="jp-KernelUsage-separator">
-          {reason.kernel_version
-            ? trans.__(
-                "IPyKernel version in the Jupyter server's environment: %1",
-                reason.kernel_version
-              )
-            : trans.__(
-                "No IPyKernel found in the Jupyter server's environment."
+        {isIPyKernel ? (
+          <>
+            <div className="jp-KernelUsage-separator">
+              {trans.__(
+                "It needs IPyKernel %1 or newer in the Jupyter server's environment.",
+                MIN_IPYKERNEL_VERSION
               )}
-        </div>
+            </div>
+            <div className="jp-KernelUsage-separator">
+              {reason.kernel_version
+                ? trans.__(
+                    "IPyKernel version in the Jupyter server's environment: %1",
+                    reason.kernel_version
+                  )
+                : trans.__(
+                    "No IPyKernel found in the Jupyter server's environment."
+                  )}
+            </div>
+          </>
+        ) : null}
       </>
     );
   }
