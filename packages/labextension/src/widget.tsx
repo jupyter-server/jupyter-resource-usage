@@ -47,8 +47,9 @@ type Usage = {
 const POLL_INTERVAL_SEC = 5;
 
 /**
- * The oldest IPyKernel version that answers `usage_request`
- * (the same version the server checks for).
+ * The IPyKernel version the panel asks for, in the kernel's and in the
+ * server's environment. It is the version the server checks for in its own
+ * environment (see `USAGE_IS_SUPPORTED` in `api.py`).
  */
 const MIN_IPYKERNEL_VERSION = '6.9.0';
 
@@ -135,6 +136,13 @@ namespace NoUsageReason {
     reason: 'loading';
   }
   /**
+   * The kernel never answered, but it wasn't idle when asked (e.g. it was
+   * starting), so that timeout doesn't show whether it reports usage.
+   */
+  export interface IChecking {
+    reason: 'checking';
+  }
+  /**
    * A reason this version of the extension doesn't know about.
    */
   export interface IOther {
@@ -155,6 +163,7 @@ type NoUsageReason =
   | NoUsageReason.INoKernelWidget
   | NoUsageReason.INoKernel
   | NoUsageReason.ILoading
+  | NoUsageReason.IChecking
   | NoUsageReason.IOther;
 
 const isUnavailable = (
@@ -291,16 +300,29 @@ const UsageDetails = (props: {
             {trans.__('Host CPU')}
           </h4>
           <div className="jp-KernelUsage-separator">
-            {!isNumber(usage.host_cpu_percent)
-              ? na
-              : isNumber(usage.cpu_count)
-              ? trans._n(
-                  '%2%% used on %1 CPU',
-                  '%2%% used on %1 CPUs',
-                  usage.cpu_count,
-                  usage.host_cpu_percent.toFixed(1)
-                )
-              : trans.__('%1%% used', usage.host_cpu_percent.toFixed(1))}
+            {!isNumber(usage.host_cpu_percent) ? (
+              // IPyKernel measures host CPU between two requests, and leaves
+              // the value out of its first answer (psutil then reads 0.0).
+              // With psutil working, host memory is there.
+              isIPyKernel && hasMemory ? (
+                <span className={NOT_AVAILABLE_CLASS}>
+                  {trans.__(
+                    'Not available yet: it is measured between two updates.'
+                  )}
+                </span>
+              ) : (
+                na
+              )
+            ) : isNumber(usage.cpu_count) ? (
+              trans._n(
+                '%2%% used on %1 CPU',
+                '%2%% used on %1 CPUs',
+                usage.cpu_count,
+                usage.host_cpu_percent.toFixed(1)
+              )
+            ) : (
+              trans.__('%1%% used', usage.host_cpu_percent.toFixed(1))
+            )}
           </div>
           <h4 className="jp-KernelUsage-section-separator">
             {trans.__('Host Virtual Memory')}
@@ -429,10 +451,12 @@ const KernelUsage = (props: {
   // Kernels that answered at least once since they (re)started.
   const repliedRef = useRef(new Set<string>());
 
+  // The last answer had no values, so the ones shown are from an older answer.
   const isStale =
     usage !== undefined &&
     (blankStateReason?.reason === 'timeout' ||
-      blankStateReason?.reason === 'request_failed');
+      blankStateReason?.reason === 'request_failed' ||
+      blankStateReason?.reason === 'other');
 
   useInterval(
     () => {
@@ -441,18 +465,20 @@ const KernelUsage = (props: {
     isStale ? 1000 : null
   );
 
+  /**
+   * Ask only when the panel is open, the kernel can report usage and it isn't
+   * restarting, stopping or dead. `requestUsage` also skips the kernel if its
+   * previous request is still waiting.
+   */
+  const canAsk = (kid: string) =>
+    panel.isVisible &&
+    !unavailableRef.current.has(kid) &&
+    !restartingRef.current &&
+    !STOPPED_STATUSES.has(kernelStatusRef.current);
+
   useInterval(() => {
     const kid = kernelIdRef.current;
-    // Ask only when there is a kernel, the panel is open, the kernel can
-    // report usage and it isn't restarting, stopping or dead. `requestUsage`
-    // also skips the kernel if its previous request is still waiting.
-    if (
-      kid &&
-      panel.isVisible &&
-      !unavailableRef.current.has(kid) &&
-      !restartingRef.current &&
-      !STOPPED_STATUSES.has(kernelStatusRef.current)
-    ) {
+    if (kid && canAsk(kid)) {
       requestUsage(kid);
     }
   }, POLL_INTERVAL_SEC * 1000);
@@ -500,17 +526,21 @@ const KernelUsage = (props: {
       }
       case 'timeout':
       case 'request_failed':
-        if (
-          content.reason === 'timeout' &&
-          !repliedRef.current.has(kid) &&
-          statusWhenSent === 'idle' &&
-          kernelStatusRef.current === 'idle'
-        ) {
-          // An idle kernel answers within the timeout if it handles
-          // `usage_request`. One that never answered doesn't.
-          const reason: NoUsageReason.INoReply = { reason: 'no_reply' };
-          unavailableRef.current.set(kid, reason);
-          setReason(reason);
+        if (content.reason === 'timeout' && !repliedRef.current.has(kid)) {
+          if (statusWhenSent === 'idle' && kernelStatusRef.current === 'idle') {
+            // An idle kernel answers within the timeout if it handles
+            // `usage_request`. One that never answered doesn't.
+            const reason: NoUsageReason.INoReply = { reason: 'no_reply' };
+            unavailableRef.current.set(kid, reason);
+            setReason(reason);
+            return;
+          }
+          // It wasn't idle when asked, so this proves nothing. If it is idle
+          // now, ask again right away instead of at the next poll.
+          setReason({ reason: 'checking' });
+          if (kernelStatusRef.current === 'idle' && canAsk(kid)) {
+            requestUsage(kid);
+          }
           return;
         }
         // Keep the last values: they are shown as stale, with their age.
@@ -537,21 +567,25 @@ const KernelUsage = (props: {
     const requestId = ++lastRequestRef.current;
     const statusWhenSent = kernelStatusRef.current;
     inFlightRef.current.set(kid, requestId);
-    requestAPI<any>(`get_usage/${kid}`, {}, serverSettings)
-      .then(
-        (data) => applyReply(kid, requestId, statusWhenSent, data),
-        (error) => {
-          console.warn(`Kernel usage request failed for ${kid}.`, error);
-          applyReply(kid, requestId, statusWhenSent, {
-            content: { reason: 'request_failed' },
-          });
-        }
-      )
-      .finally(() => {
-        if (inFlightRef.current.get(kid) === requestId) {
-          inFlightRef.current.delete(kid);
-        }
-      });
+    // Before applying the reply, so that `applyReply` can ask again.
+    const done = () => {
+      if (inFlightRef.current.get(kid) === requestId) {
+        inFlightRef.current.delete(kid);
+      }
+    };
+    requestAPI<any>(`get_usage/${kid}`, {}, serverSettings).then(
+      (data) => {
+        done();
+        applyReply(kid, requestId, statusWhenSent, data);
+      },
+      (error) => {
+        done();
+        console.warn(`Kernel usage request failed for ${kid}.`, error);
+        applyReply(kid, requestId, statusWhenSent, {
+          content: { reason: 'request_failed' },
+        });
+      }
+    );
   };
 
   /**
@@ -660,7 +694,25 @@ const KernelUsage = (props: {
         'kernel'
       >
     ) => {
-      showKernel(context, args.newValue);
+      const kernel = args.newValue;
+      if (kernel && kernel.id === kernelIdRef.current) {
+        // JupyterLab signals a change to the same kernel when it has finished
+        // a restart. Keep the values of the restarted kernel: only end the
+        // restart, if a status hasn't ended it already.
+        if (restartingRef.current && !RESTARTING_STATUSES.has(kernel.status)) {
+          kernelStatusRef.current = kernel.status;
+          setKernelStatus(kernel.status);
+          if (STOPPED_STATUSES.has(kernel.status)) {
+            // The restart failed.
+            restartingRef.current = false;
+            setRestarting(false);
+          } else {
+            finishRestart(kernel.id);
+          }
+        }
+        return;
+      }
+      showKernel(context, kernel);
     };
     const onStatusChanged = (
       context: ISessionContext,
@@ -780,8 +832,17 @@ const KernelUsage = (props: {
     status = trans.__("The kernel didn't answer in time, it may be busy.");
   } else if (blankStateReason?.reason === 'request_failed') {
     status = trans.__("Couldn't get kernel usage from the server.");
+  } else if (usage && blankStateReason?.reason === 'other') {
+    status = trans.__(
+      'No kernel usage in the last answer (reason: %1). Last values updated %2.',
+      blankStateReason.detail,
+      Time.formatHuman(usage.timestamp)
+    );
   } else if (blankStateReason?.reason === 'other') {
-    status = trans.__('Reason: %1.', blankStateReason.detail);
+    status = trans.__(
+      'No kernel usage in the last answer (reason: %1).',
+      blankStateReason.detail
+    );
   }
 
   return (
@@ -805,6 +866,10 @@ const KernelUsage = (props: {
           </UsageErrorBoundary>
         ) : blankStateReason?.reason === 'loading' ? (
           <div className="jp-KernelUsage-separator">{trans.__('Loading…')}</div>
+        ) : blankStateReason?.reason === 'checking' ? (
+          <div className="jp-KernelUsage-separator">
+            {trans.__('Checking whether this kernel reports usage…')}
+          </div>
         ) : null}
       </div>
     </>
@@ -827,11 +892,23 @@ export class KernelUsageWidget extends ReactWidget {
     this._trans = props.trans;
     this._serverSettings = props.serverSettings;
     this.addClass(KERNEL_USAGE_CLASS);
+    this._tracker.currentChanged.connect(this._onCurrentChanged, this);
+  }
+
+  dispose(): void {
+    if (this.isDisposed) {
+      return;
+    }
+    this._tracker.currentChanged.disconnect(this._onCurrentChanged, this);
+    super.dispose();
   }
 
   protected render(): React.ReactElement<any> {
     return (
-      <UsageErrorBoundary resetKey="" trans={this._trans}>
+      <UsageErrorBoundary
+        resetKey={String(this._resetCount)}
+        trans={this._trans}
+      >
         <KernelUsage
           tracker={this._tracker}
           panel={this._panel}
@@ -842,5 +919,16 @@ export class KernelUsageWidget extends ReactWidget {
     );
   }
 
+  /**
+   * If the panel failed to render, try again when the user switches to another
+   * notebook or console, instead of staying broken until the page is reloaded.
+   * Without an error, this only re-renders the panel with the same props.
+   */
+  private _onCurrentChanged(): void {
+    this._resetCount++;
+    this.update();
+  }
+
   private _serverSettings: ServerConnection.ISettings | undefined;
+  private _resetCount = 0;
 }

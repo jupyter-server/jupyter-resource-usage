@@ -179,6 +179,44 @@ test.describe('Kernel Usage panel', () => {
     expect(requests).toBe(requestsWhenDetected);
   });
 
+  test('should keep checking when the first timeout proves nothing', async ({
+    page,
+  }) => {
+    let requests = 0;
+    let firstAnsweredAt = 0;
+    let secondSentAt = 0;
+    await page.route(USAGE_ROUTE, async (route) => {
+      requests++;
+      if (requests === 1) {
+        // sent while the new kernel is starting, answered once it is idle
+        await sleep(3000);
+        await route.fulfill({ json: timeoutReply(route) });
+        firstAnsweredAt = Date.now();
+        return;
+      }
+      if (requests === 2) {
+        secondSentAt = Date.now();
+      }
+      await sleep(2000);
+      await route.fulfill({ json: timeoutReply(route) });
+    });
+    // open the panel first, so that it asks while the kernel starts
+    await page.sidebar.openTab(PANEL_ID);
+    await page.notebook.createNew();
+
+    await expect(panel(page)).toContainText(
+      'Checking whether this kernel reports usage…',
+      { timeout: POLL_TIMEOUT }
+    );
+    await expect(panel(page)).not.toContainText('may be busy');
+    await expect(panel(page)).toContainText(
+      "This kernel doesn't report resource usage.",
+      { timeout: POLL_TIMEOUT }
+    );
+    // asked again right away, not at the next poll
+    expect(secondSentAt - firstAnsweredAt).toBeLessThan(1000);
+  });
+
   test('should mark the last values as stale when the kernel stops answering', async ({
     page,
   }) => {
@@ -275,6 +313,97 @@ test.describe('Kernel Usage panel', () => {
       "Couldn't get kernel usage from the server.",
       { timeout: POLL_TIMEOUT }
     );
+  });
+
+  test('should grey out the last values when the server sends an unknown reason', async ({
+    page,
+  }) => {
+    let requests = 0;
+    await page.route(USAGE_ROUTE, (route) => {
+      requests++;
+      return route.fulfill({
+        json:
+          requests === 1
+            ? fullReply(1234)
+            : { content: { reason: 'something_new' } },
+      });
+    });
+    await page.notebook.createNew();
+    await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText('Process ID: 1234', {
+      timeout: POLL_TIMEOUT,
+    });
+
+    await expect(panel(page)).toContainText(
+      /No kernel usage in the last answer \(reason: something_new\)\. Last values updated/,
+      { timeout: POLL_TIMEOUT }
+    );
+    await expect(panel(page).locator('.jp-KernelUsage-timedOut')).toHaveCount(
+      1
+    );
+    await expect(panel(page)).toContainText('Process ID: 1234');
+  });
+
+  test('should explain the missing host CPU in the first answer of IPyKernel', async ({
+    page,
+  }) => {
+    // IPyKernel leaves `host_cpu_percent` out when psutil reads 0.0, which it
+    // does on the first reading.
+    const { host_cpu_percent, ...content } = fullReply(1234).content;
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: { content } })
+    );
+    await page.notebook.createNew();
+    await page.sidebar.openTab(PANEL_ID);
+
+    await expect(panel(page)).toContainText(
+      'Not available yet: it is measured between two updates.',
+      { timeout: POLL_TIMEOUT }
+    );
+  });
+
+  test('should keep the values when JupyterLab signals the same kernel again', async ({
+    page,
+  }) => {
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({ json: fullReply(1234) })
+    );
+    await page.notebook.createNew();
+    await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText('Process ID: 1234', {
+      timeout: POLL_TIMEOUT,
+    });
+
+    // Record whether the values disappear, even for a moment.
+    await page.evaluate((id) => {
+      const node = document.getElementById(id) as HTMLElement;
+      const w = window as any;
+      w.kernelUsageWiped = false;
+      new MutationObserver(() => {
+        if (!node.textContent?.includes('Process ID: 1234')) {
+          w.kernelUsageWiped = true;
+        }
+      }).observe(node, { subtree: true, childList: true, characterData: true });
+    }, PANEL_ID);
+
+    // JupyterLab emits this at the end of every restart
+    // (`SessionContext.restartKernel`), with the same kernel as old and new value.
+    await page.evaluate(() => {
+      const context = (window as any).jupyterapp.shell.currentWidget
+        .sessionContext;
+      const kernel = context.session.kernel;
+      context._kernelChanged.emit({
+        name: 'kernel',
+        oldValue: kernel,
+        newValue: kernel,
+      });
+    });
+
+    await sleep(1000);
+    expect(await page.evaluate(() => (window as any).kernelUsageWiped)).toBe(
+      false
+    );
+    await expect(panel(page)).toContainText('Process ID: 1234');
   });
 
   test.describe('restart', () => {
