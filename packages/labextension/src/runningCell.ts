@@ -157,16 +157,23 @@ export class RunningCellTracker {
   /**
    * Start watching a notebook or console.
    *
-   * Watches its current kernel connection, if it has a kernel, and listens to
-   * `kernelChanged` to follow the kernel it gets later, e.g. when its kernel
-   * starts or the user picks another one. Stops listening when it is closed.
+   * Watches its kernel, if it has one, and listens to `kernelChanged` to
+   * follow a new kernel, e.g. when the kernel starts or the user picks
+   * another one.
+   *
+   * Several tabs of one notebook ("New View for Notebook") share one session
+   * context. The listener is connected only once for all of them: `connect`
+   * returns `false` if it is already connected. So it is removed when the
+   * session context is closed (its last tab closes), not when one tab closes,
+   * which would leave the other tabs without it.
    */
   private _watchWidget(widget: IWidgetWithSession): void {
     const context = widget.sessionContext;
-    context.kernelChanged.connect(this._onKernelChanged, this);
-    widget.disposed.connect(() => {
-      context.kernelChanged.disconnect(this._onKernelChanged, this);
-    });
+    if (context.kernelChanged.connect(this._onKernelChanged, this)) {
+      context.disposed.connect(() => {
+        context.kernelChanged.disconnect(this._onKernelChanged, this);
+      });
+    }
     const kernel = context.session?.kernel;
     if (kernel) {
       this._watchKernel(kernel);

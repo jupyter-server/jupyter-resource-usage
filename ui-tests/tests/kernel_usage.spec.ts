@@ -886,6 +886,41 @@ test.describe('Running now card', () => {
       ).toContainText('KeyboardInterrupt');
     });
 
+    test('should follow a new kernel after one of two views of a notebook is closed', async ({
+      page,
+    }) => {
+      await page.notebook.createNew();
+      await page.notebook.setCell(0, 'code', 'x = input()');
+      await page.sidebar.openTab(PANEL_ID);
+      const firstId = await page.evaluate(
+        () => window.jupyterapp.shell.currentWidget!.id
+      );
+      // a second view shares the notebook's session context
+      await page.evaluate(async () => {
+        await window.jupyterapp.commands.execute('docmanager:clone');
+      });
+      await page.waitForFunction(
+        (id) => window.jupyterapp.shell.currentWidget?.id !== id,
+        firstId
+      );
+      await page.evaluate((id) => {
+        for (const widget of window.jupyterapp.shell.widgets('main')) {
+          if (widget.id === id) {
+            widget.close();
+          }
+        }
+      }, firstId);
+      await page.waitForFunction((id) => !document.getElementById(id), firstId);
+
+      // a new kernel connection for the remaining view
+      await page.evaluate(async () => {
+        const widget = window.jupyterapp.shell.currentWidget as NotebookPanel;
+        await widget.sessionContext.changeKernel({ name: 'python3' });
+      });
+      await runSelectedCells(page);
+      await expect(runningCard(page).locator('code')).toHaveText('x = input()');
+    });
+
     test('should not show the cell of a kernel that died', async ({ page }) => {
       await page.notebook.createNew();
       // The kernel kills itself once the test answers the input.
