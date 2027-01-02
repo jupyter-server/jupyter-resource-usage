@@ -1,7 +1,8 @@
 import { expect, test } from '@jupyterlab/galata';
+import type { IJupyterLabPageFixture } from '@jupyterlab/galata';
 import type { NotebookPanel } from '@jupyterlab/notebook';
 import type { Page, Route } from '@playwright/test';
-import { GB } from './utils';
+import { GB, mockMetrics } from './utils';
 
 // Galata mocks the user endpoint with the route `/.*\/api\/me.*/`, which also
 // matches `/api/metrics/v1/kernel_usage/…`. These tests don't need a mocked user.
@@ -607,6 +608,308 @@ test.describe('Kernel Usage panel', () => {
         "The kernel didn't answer in time, it may be busy.",
         { timeout: POLL_TIMEOUT }
       );
+    });
+  });
+});
+
+/**
+ * The stdin box of a cell waiting in `input()`.
+ */
+const ACTIVE_INPUT =
+  '.jp-OutputArea-stdin-item:not(.jp-OutputArea-stdin-hiding) .jp-Stdin-input';
+
+const runningCard = (page: Page) =>
+  panel(page).locator('.jp-KernelUsage-running');
+
+const headroom = (page: Page) =>
+  runningCard(page).locator('.jp-KernelUsage-running-headroom');
+
+/**
+ * A reply with the given kernel memory.
+ */
+const memoryReply = (kernelMemory: number) => ({
+  content: { ...fullReply(1234).content, kernel_memory: kernelMemory },
+});
+
+/**
+ * Run the selected cells of the current notebook, without waiting for them.
+ */
+const runSelectedCells = (page: Page) =>
+  page.evaluate(() => {
+    void window.jupyterapp.commands.execute('notebook:run-cell');
+  });
+
+/**
+ * Answer the `input()` the kernel is waiting in, which ends its cell.
+ */
+const answerInput = async (page: Page, value: string) => {
+  const input = page.locator(ACTIVE_INPUT);
+  await input.fill(value);
+  await input.press('Enter');
+};
+
+/**
+ * Hold every kernel usage request until the test answers it. The panel only
+ * sends a request once the previous one is answered, so the test also decides
+ * when each one is sent.
+ */
+const holdUsageRequests = async (page: Page) => {
+  const held: Route[] = [];
+  await page.route(USAGE_ROUTE, (route) => {
+    held.push(route);
+  });
+  return {
+    next: async (): Promise<Route> => {
+      await expect
+        .poll(() => held.length, { timeout: POLL_TIMEOUT })
+        .toBeGreaterThan(0);
+      return held.shift() as Route;
+    },
+  };
+};
+
+test.describe('Running now card', () => {
+  test('should show the running cell and the memory sampled since it started', async ({
+    page,
+  }) => {
+    const requests = await holdUsageRequests(page);
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', 'x = input()');
+    await page.sidebar.openTab(PANEL_ID);
+
+    // answered before the cell starts
+    await (await requests.next()).fulfill({ json: memoryReply(8 * GB) });
+    await expect(panel(page)).toContainText('Memory: 8.00 GB');
+    // the next poll, sent before the cell starts and answered after
+    const sentBeforeStart = await requests.next();
+
+    await runSelectedCells(page);
+    await expect(runningCard(page)).toBeVisible();
+    await expect(runningCard(page).locator('code')).toHaveText('x = input()');
+    await expect(runningCard(page)).toContainText('[1]');
+    await expect(runningCard(page)).toContainText(
+      'Waiting for the first memory sample…'
+    );
+
+    // measured before the cell started, so not a sample of it
+    await sentBeforeStart.fulfill({ json: memoryReply(9 * GB) });
+    await expect(panel(page)).toContainText('Memory: 9.00 GB');
+    await expect(runningCard(page)).toContainText(
+      'Waiting for the first memory sample…'
+    );
+
+    const samples = [
+      { memory: 1, now: '1.00', peak: '1.00', start: '1.00' },
+      { memory: 3, now: '3.00', peak: '3.00', start: '1.00' },
+      { memory: 2, now: '2.00', peak: '3.00', start: '1.00' },
+    ];
+    for (const { memory, now, peak, start } of samples) {
+      await (await requests.next()).fulfill({ json: memoryReply(memory * GB) });
+      await expect(runningCard(page)).toContainText(`Now: ${now} GB`);
+      await expect(runningCard(page)).toContainText(`Peak so far: ${peak} GB`);
+      await expect(runningCard(page)).toContainText(`Started at: ${start} GB`);
+    }
+    await expect(runningCard(page)).toContainText(
+      'Kernel-wide memory, sampled every 5 s while this panel is open. Peak and start are the highest and first samples.'
+    );
+
+    await answerInput(page, 'done');
+    await expect(runningCard(page)).toHaveCount(0);
+  });
+
+  test('should say when the kernel does not report its memory', async ({
+    page,
+  }) => {
+    // ipykernel without psutil doesn't send `kernel_memory`
+    await page.route(USAGE_ROUTE, (route) =>
+      route.fulfill({
+        json: { content: { hostname: 'test-host', pid: 4242, cpu_count: 4 } },
+      })
+    );
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', 'x = input()');
+    await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText('Process ID: 4242', {
+      timeout: POLL_TIMEOUT,
+    });
+    await runSelectedCells(page);
+
+    await expect(runningCard(page)).toContainText('Memory: Not available');
+    await expect(runningCard(page)).not.toContainText('Waiting');
+  });
+
+  test('should show how long the cell has been running', async ({ page }) => {
+    // Control the clock.
+    await page.clock.install();
+    await page.reload();
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', 'x = input()');
+    await page.sidebar.openTab(PANEL_ID);
+    await runSelectedCells(page);
+    await expect(runningCard(page)).toContainText(/Running now · \d+ s/);
+
+    await page.clock.runFor(2 * 60 * 1000);
+    await expect(runningCard(page)).toContainText(/Running now · 2 min \d+ s/);
+  });
+
+  test('should follow the queued cells of "Run All" as the kernel starts them', async ({
+    page,
+  }) => {
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', "a = input('first')");
+    await page.notebook.addCell('code', "b = input('second')");
+    await page.sidebar.openTab(PANEL_ID);
+
+    // both cells are sent to the kernel at once, and run one after the other
+    await page.evaluate(() => {
+      void window.jupyterapp.commands.execute('notebook:run-all-cells');
+    });
+    const code = runningCard(page).locator('code');
+    await expect(code).toHaveText("a = input('first')");
+    await expect(runningCard(page)).toContainText('[1]');
+
+    await answerInput(page, 'one');
+    await expect(code).toHaveText("b = input('second')");
+    await expect(runningCard(page)).toContainText('[2]');
+
+    await answerInput(page, 'two');
+    await expect(runningCard(page)).toHaveCount(0);
+  });
+
+  test('should keep the running cell of a notebook while another one is shown', async ({
+    page,
+  }) => {
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', 'x = input()');
+    await page.sidebar.openTab(PANEL_ID);
+    await runSelectedCells(page);
+    await expect(runningCard(page)).toBeVisible();
+    const firstId = await page.evaluate(
+      () => window.jupyterapp.shell.currentWidget!.id
+    );
+
+    // another notebook, with its own kernel, runs nothing
+    await page.notebook.createNew();
+    await page.waitForFunction(
+      (id) => window.jupyterapp.shell.currentWidget?.id !== id,
+      firstId
+    );
+    await expect(panel(page)).toContainText(/Process ID: \d+/, {
+      timeout: POLL_TIMEOUT,
+    });
+    await expect(runningCard(page)).toHaveCount(0);
+
+    await page.evaluate(
+      (id) => window.jupyterapp.shell.activateById(id),
+      firstId
+    );
+    await expect(runningCard(page).locator('code')).toHaveText('x = input()');
+  });
+
+  test.describe('memory limit', () => {
+    test.use({ autoGoto: false });
+
+    const runCell = async (page: IJupyterLabPageFixture) => {
+      await page.notebook.createNew();
+      await page.notebook.setCell(0, 'code', 'x = input()');
+      await page.sidebar.openTab(PANEL_ID);
+      await runSelectedCells(page);
+      await expect(runningCard(page)).toBeVisible();
+    };
+
+    test('should show the headroom left before the memory limit', async ({
+      page,
+    }) => {
+      await mockMetrics(page, {
+        rss: 3 * GB,
+        limits: { memory: { rss: 4 * GB, warn: false } },
+      });
+      await page.goto();
+      await runCell(page);
+
+      await expect(headroom(page)).toHaveText('⚠ 1.00 GB headroom left');
+      await expect(headroom(page)).toHaveAttribute(
+        'title',
+        'Memory limit of the server and all its kernels: 4.00 GB'
+      );
+    });
+
+    test('should say when the memory limit is exceeded', async ({ page }) => {
+      await mockMetrics(page, {
+        rss: 5 * GB,
+        limits: { memory: { rss: 4 * GB, warn: true } },
+      });
+      await page.goto();
+      await runCell(page);
+
+      await expect(headroom(page)).toHaveText(
+        '⚠ 1.00 GB over the memory limit'
+      );
+      await expect(headroom(page)).toHaveAttribute(
+        'title',
+        'Memory limit of the server and all its kernels: 4.00 GB'
+      );
+    });
+
+    test('should not show a headroom without a memory limit', async ({
+      page,
+    }) => {
+      await mockMetrics(page, { rss: 3 * GB, limits: {} });
+      await page.goto();
+      await runCell(page);
+
+      await expect(runningCard(page)).toContainText('Interrupt');
+      await expect(headroom(page)).toHaveCount(0);
+    });
+  });
+
+  test.describe('kernel actions', () => {
+    // Galata's kernel tracking fails on the server's replies to a restart (see
+    // the restart tests of the Kernel Usage panel) and to an interrupt, whose
+    // empty body it parses as JSON. Turn it off.
+    test.use({ kernels: null });
+
+    test('should interrupt the kernel', async ({ page }) => {
+      await page.notebook.createNew();
+      await page.notebook.setCell(0, 'code', 'import time\ntime.sleep(600)');
+      await page.sidebar.openTab(PANEL_ID);
+      await runSelectedCells(page);
+      await expect(runningCard(page)).toBeVisible();
+
+      await runningCard(page)
+        .getByRole('button', { name: 'Interrupt' })
+        .click();
+
+      await expect(runningCard(page)).toHaveCount(0);
+      await expect(
+        page.locator('.jp-Cell .jp-OutputArea-output').first()
+      ).toContainText('KeyboardInterrupt');
+    });
+
+    test('should not show the cell of a kernel that died', async ({ page }) => {
+      await page.notebook.createNew();
+      // The kernel kills itself once the test answers the input.
+      await page.notebook.setCell(
+        0,
+        'code',
+        'x = input()\nimport os, signal\nos.kill(os.getpid(), signal.SIGKILL)'
+      );
+      await page.sidebar.openTab(PANEL_ID);
+      const pid = panel(page).getByText(/Process ID: \d+/);
+      await expect(pid).toHaveText(/Process ID: \d+/, {
+        timeout: POLL_TIMEOUT,
+      });
+      const pidBefore = (await pid.textContent()) as string;
+      await runSelectedCells(page);
+      await expect(runningCard(page)).toBeVisible();
+
+      // The server restarts a kernel that died, and the kernel connection
+      // stays the same.
+      await answerInput(page, 'done');
+
+      await expect(pid).not.toHaveText(pidBefore, { timeout: 30000 });
+      await expect(pid).toHaveText(/Process ID: \d+/);
+      await expect(runningCard(page)).toHaveCount(0);
     });
   });
 });
