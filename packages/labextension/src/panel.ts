@@ -5,6 +5,8 @@ import { StackedPanel } from '@lumino/widgets';
 import { LabIcon } from '@jupyterlab/ui-components';
 import { KernelUsageWidget } from './widget';
 import { KernelWidgetTracker } from './tracker';
+import { RunningCellTracker } from './runningCell';
+import { ResourceUsage } from './model';
 
 import tachometer from '../style/tachometer.svg';
 
@@ -13,6 +15,8 @@ const PANEL_CLASS = 'jp-KernelUsage-view';
 export class KernelUsagePanel extends StackedPanel {
   constructor(props: {
     tracker: KernelWidgetTracker;
+    runningCells: RunningCellTracker;
+    getMetrics: () => Promise<ResourceUsage.Model>;
     trans: TranslationBundle;
     serverSettings?: ServerConnection.ISettings;
   }) {
@@ -27,6 +31,8 @@ export class KernelUsagePanel extends StackedPanel {
 
     const widget = new KernelUsageWidget({
       tracker: props.tracker,
+      runningCells: props.runningCells,
+      getMetrics: props.getMetrics,
       panel: this,
       trans: props.trans,
       serverSettings: props.serverSettings,

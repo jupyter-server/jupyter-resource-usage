@@ -20,7 +20,10 @@ its children (kernels, terminals, etc) are using. This is displayed in the
 status bar in the JupyterLab and notebook, refreshing every 5s.
 
 Kernel resource usage can be displayed in a sidebar for IPython kernels with
-[ipykernel](https://github.com/ipython/ipykernel) >= 6.11.0.
+[ipykernel](https://github.com/ipython/ipykernel) >= 6.9.0, in the kernel's and
+in the Jupyter server's environment (the server checks for it in its own
+environment). Some values came in later versions (`hostname` in 6.9.1, `pid` in
+6.13.0, `cpu_count` in 6.14.0); older kernels show them as "Not available".
 
 ![Screenshot for kernel usage](./doc/kernel-usage.png)
 
@@ -195,6 +198,27 @@ Currently the server extension reports disk usage, memory usage and CPU usage. O
 Memory usage will show the PSS whenever possible (Linux only feature), and default to RSS otherwise.
 
 The notebook extension currently doesn't show CPU usage, only memory usage.
+
+### Kernel usage sidebar
+
+While the Kernel Usage sidebar is visible, it asks the kernel for its usage every 5 seconds, through the Jupyter server. It also asks once when you switch to another kernel or a restart ends, even if the sidebar is closed. When it can't show the usage, it says why instead of showing empty or zero values:
+
+| What the sidebar shows                                                                         | Why                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Switch to a notebook or console to see kernel usage details."                                 | No notebook or console is selected.                                                                                                                                                                                                                             |
+| "No active kernel found."                                                                      | The selected notebook or console has no kernel yet (it is still starting) or no kernel at all, for example because "No Kernel" was chosen or the kernel was shut down.                                                                                          |
+| "Loading…"                                                                                     | The sidebar has asked the kernel and is waiting for its first answer.                                                                                                                                                                                           |
+| "Checking whether this kernel reports usage…"                                                  | The kernel hasn't answered yet, and wasn't idle when it was first asked (for example, it was starting), so that timeout doesn't tell whether it reports usage. The sidebar asks again at the next update.                                                       |
+| "This kernel doesn't report resource usage."                                                   | The kernel never answered a usage request while it was idle, so the sidebar stops asking it. As this is only a guess, it asks again after the kernel restarts while its notebook or console is selected. For ipykernel kernels it says which version is needed. |
+| "The Jupyter server doesn't request kernel usage."                                             | The server only asks kernels for their usage if its own environment has ipykernel >= 6.9.0, so the kernel was never asked. For ipykernel kernels, the sidebar says which version is needed and shows the one it found there, if any.                            |
+| "Not available" next to a value                                                                | The kernel answered but didn't report that value, for example because psutil isn't installed in the kernel's environment, or the value doesn't exist on that platform. A missing value is never shown as `0`.                                                   |
+| Host CPU "Not available: IPyKernel leaves it out when it reads 0%"                             | ipykernel leaves the host CPU value out whenever it reads 0%, which it always does on its first reading after the kernel starts.                                                                                                                                |
+| "The kernel didn't answer in time" with the last values greyed out and their age               | The kernel didn't answer within 10 seconds, for example because it is busy in a long call that holds the Python GIL.                                                                                                                                            |
+| "Couldn't get kernel usage from the server" with the last values greyed out and their age      | The request to the Jupyter server failed, for example because the server returned an error or can't be reached.                                                                                                                                                 |
+| "No kernel usage in the last answer (reason: …)" with the last values greyed out and their age | The server answered with a reason this version of the sidebar doesn't know.                                                                                                                                                                                     |
+| "Kernel restarting…"                                                                           | The kernel is restarting. The values of the previous process are cleared, and no requests are sent until the restart is over.                                                                                                                                   |
+| "The kernel is not running."                                                                   | The kernel is shutting down or has died.                                                                                                                                                                                                                        |
+| "Kernel usage could not be displayed."                                                         | The sidebar failed to display the usage. If only the values failed, it tries again with the next answer; otherwise, when you switch to another notebook or console.                                                                                             |
 
 ## Contributing
 
