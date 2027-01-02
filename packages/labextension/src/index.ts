@@ -33,6 +33,8 @@ import { ResourceUsageStatus } from './resourceUsage';
 
 import { KernelWidgetTracker } from './tracker';
 
+import { RunningCellTracker } from './runningCell';
+
 import { CpuView } from './cpuView';
 
 import { DiskView } from './diskView';
@@ -203,7 +205,13 @@ const systemMonitorPlugin: JupyterFrontEndPlugin<void> = {
 const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
   id: '@jupyter-server/resource-usage:kernel-panel-item',
   autoStart: true,
-  optional: [ICommandPalette, ILabShell, IConsoleTracker],
+  optional: [
+    ICommandPalette,
+    ILabShell,
+    IConsoleTracker,
+    JupyterLab.IInfo,
+    ISettingRegistry,
+  ],
   requires: [ITranslator, INotebookTracker],
   activate: (
     app: JupyterFrontEnd,
@@ -211,7 +219,9 @@ const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
     notebookTracker: INotebookTracker,
     palette: ICommandPalette | null,
     labShell: ILabShell | null,
-    consoleTracker: IConsoleTracker | null
+    consoleTracker: IConsoleTracker | null,
+    info: JupyterLab.IInfo | null,
+    settingRegistry: ISettingRegistry | null
   ) => {
     const trans = translator.load('jupyter-resource-usage');
 
@@ -220,6 +230,14 @@ const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
     const category = trans.__('Kernel Resource');
 
     let panel: KernelUsagePanel | null = null;
+
+    // Created now, so that cells run before the panel is opened are known.
+    const runningCells = new RunningCellTracker({
+      notebookTracker,
+      consoleTracker,
+    });
+    // For the memory limit, from the model the status bar item polls.
+    const metrics = getSharedModel(app, info, settingRegistry);
 
     function createPanel() {
       if (!panel || panel.isDisposed) {
@@ -231,6 +249,8 @@ const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
 
         panel = new KernelUsagePanel({
           tracker,
+          runningCells,
+          metrics,
           trans,
           serverSettings,
         });

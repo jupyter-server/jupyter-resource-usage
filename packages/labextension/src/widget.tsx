@@ -7,7 +7,13 @@ import { TranslationBundle } from '@jupyterlab/translation';
 import { requestAPI } from './handler';
 import { KernelUsagePanel } from './panel';
 import useInterval from './useInterval';
-import { formatForDisplay, isNumber } from './format';
+import { formatForDisplay, isNumber, MEMORY_UNIT_LIMITS } from './format';
+import { ResourceUsage } from './model';
+import {
+  addMemorySample,
+  IRunningCell,
+  RunningCellTracker,
+} from './runningCell';
 import { IWidgetWithSession } from './types';
 import { KernelWidgetTracker } from './tracker';
 
@@ -56,6 +62,7 @@ const MIN_IPYKERNEL_VERSION = '6.9.0';
 const KERNEL_USAGE_CLASS = 'jp-KernelUsage-content';
 const TIMEOUT_CLASS = 'jp-KernelUsage-timedOut';
 const NOT_AVAILABLE_CLASS = 'jp-KernelUsage-notAvailable';
+const RUNNING_CLASS = 'jp-KernelUsage-running';
 
 /**
  * Statuses of a restarting kernel. The values of the previous process are
@@ -374,6 +381,151 @@ const UsageDetails = (props: {
 };
 
 /**
+ * The memory limit reported by `/api/metrics/v1` and the memory it is
+ * compared with: the Jupyter server and all its children, so every kernel.
+ */
+type MemoryLimit = {
+  limit: number;
+  used: number;
+};
+
+const memoryLimitOf = (model: ResourceUsage.Model): MemoryLimit | null => {
+  if (!model.memoryAvailable || model.memoryLimit === null) {
+    return null;
+  }
+  // The model gives both values in the units of the memory used.
+  const unit = MEMORY_UNIT_LIMITS[model.memUnits];
+  return { limit: model.memoryLimit * unit, used: model.currentMemory * unit };
+};
+
+/**
+ * Format how long a cell has been running, e.g. "18 s", "2 min 5 s".
+ *
+ * JupyterLab has no duration formatter to reuse. `Time.formatHuman` from
+ * `@jupyterlab/coreutils` says how long ago a moment was ("2 minutes ago"):
+ * past a minute it keeps only the largest whole unit, so the time would look
+ * frozen for a minute at a time, and "ago" doesn't describe a running cell.
+ */
+const formatDuration = (ms: number, trans: TranslationBundle): string => {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) {
+    return trans.__('%1 s', seconds);
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return trans.__('%1 min %2 s', minutes, seconds % 60);
+  }
+  return trans.__('%1 h %2 min', Math.floor(minutes / 60), minutes % 60);
+};
+
+/**
+ * The cell the kernel is running for the current notebook or console, with
+ * the kernel memory sampled by the panel's regular requests since it started.
+ */
+const RunningNow = (props: {
+  cell: IRunningCell;
+  usage: Usage | undefined;
+  memoryLimit: MemoryLimit | null;
+  onInterrupt: () => void;
+  trans: TranslationBundle;
+}) => {
+  const { cell, usage, memoryLimit, onInterrupt, trans } = props;
+  const { first, peak, latest } = cell.memory;
+  const firstLine =
+    cell.code.split('\n').find((line) => line.trim() !== '') ?? '';
+
+  const labelled = (label: string, bytes: number) => (
+    <span>
+      <span className={`${RUNNING_CLASS}-label`}>{label}</span>{' '}
+      <span className={`${RUNNING_CLASS}-value`}>
+        {formatForDisplay(bytes)}
+      </span>
+    </span>
+  );
+
+  let memory: React.ReactNode;
+  if (latest !== null && first !== null && peak !== null) {
+    memory = (
+      <>
+        <div className={`${RUNNING_CLASS}-row`}>
+          {labelled(trans.__('Now:'), latest)}
+          {labelled(trans.__('Peak so far:'), peak)}
+        </div>
+        <div className={`${RUNNING_CLASS}-row`}>
+          {labelled(trans.__('Started at:'), first)}
+        </div>
+      </>
+    );
+  } else if (usage && !isNumber(usage.kernel_memory)) {
+    memory = (
+      <div className={`${RUNNING_CLASS}-row`}>
+        {trans.__('Memory:')} <NotAvailable trans={trans} />
+      </div>
+    );
+  } else {
+    memory = (
+      <div className={`${RUNNING_CLASS}-row`}>
+        {trans.__('Waiting for the first memory sample…')}
+      </div>
+    );
+  }
+
+  let headroom: React.ReactNode = null;
+  if (memoryLimit) {
+    const left = memoryLimit.limit - memoryLimit.used;
+    headroom = (
+      <div
+        className={`${RUNNING_CLASS}-headroom`}
+        title={trans.__(
+          'Memory limit of the server and all its kernels: %1',
+          formatForDisplay(memoryLimit.limit)
+        )}
+      >
+        <span aria-hidden="true">⚠ </span>
+        {left > 0
+          ? trans.__('%1 headroom left', formatForDisplay(left))
+          : trans.__('%1 over the memory limit', formatForDisplay(-left))}
+      </div>
+    );
+  }
+
+  return (
+    <section className={RUNNING_CLASS} aria-label={trans.__('Running now')}>
+      <div className={`${RUNNING_CLASS}-header`}>
+        <span className={`${RUNNING_CLASS}-title`}>
+          <span aria-hidden="true">▷ </span>
+          {trans.__(
+            'Running now · %1',
+            formatDuration(Date.now() - cell.start.getTime(), trans)
+          )}
+        </span>
+        {cell.executionCount !== null ? (
+          <span className={`${RUNNING_CLASS}-count`}>
+            [{cell.executionCount}]
+          </span>
+        ) : null}
+      </div>
+      <code className={`${RUNNING_CLASS}-code`}>{firstLine}</code>
+      {memory}
+      {headroom}
+      <div className={`${RUNNING_CLASS}-note`}>
+        {trans.__(
+          'Kernel-wide memory, sampled every %1 s while this panel is open. Peak and start are the highest and first samples.',
+          POLL_INTERVAL_SEC
+        )}
+      </div>
+      <button
+        type="button"
+        className={`${RUNNING_CLASS}-interrupt`}
+        onClick={onInterrupt}
+      >
+        {trans.__('Interrupt')}
+      </button>
+    </section>
+  );
+};
+
+/**
  * Shows a message instead of an empty panel when rendering fails.
  * The error is cleared when `resetKey` changes, e.g. on the next reply.
  */
@@ -423,6 +575,8 @@ class UsageErrorBoundary extends React.Component<
 
 const KernelUsage = (props: {
   tracker: KernelWidgetTracker;
+  runningCells: RunningCellTracker;
+  metrics: Promise<ResourceUsage.Model>;
   panel: KernelUsagePanel;
   trans: TranslationBundle;
   serverSettings?: ServerConnection.ISettings;
@@ -435,13 +589,17 @@ const KernelUsage = (props: {
   const [kernelStatus, setKernelStatus] = useState<Kernel.Status>('unknown');
   const [restarting, setRestarting] = useState(false);
   const [usage, setUsage] = useState<Usage | undefined>();
+  const [runningCell, setRunningCell] = useState<IRunningCell | null>(null);
+  const [memoryLimit, setMemoryLimit] = useState<MemoryLimit | null>(null);
   const [blankStateReason, setReason] = useState<NoUsageReason | undefined>({
     reason: 'loading',
   });
-  // Only used to re-render the age of stale values every second.
+  // Only used to re-render the age of stale values and the time a cell has
+  // been running every second.
   const [, setTick] = useState(0);
 
   const kernelIdRef = useRef<string | undefined>();
+  const contextRef = useRef<ISessionContext | null>(null);
   const kernelStatusRef = useRef<Kernel.Status>('unknown');
   const restartingRef = useRef(false);
   // Requests are numbered, so that a reply or timeout that arrives late never
@@ -464,11 +622,17 @@ const KernelUsage = (props: {
       blankStateReason?.reason === 'request_failed' ||
       blankStateReason?.reason === 'other');
 
+  // Re-render every second while a value that depends on the current time is
+  // shown, and stop otherwise (`null`):
+  // - stale values: their age, "Last values updated 12 seconds ago";
+  // - a running cell: its elapsed time, "Running now · 18 s".
+  // Both are computed from `Date.now()` when rendering. Without this, they
+  // would only change on the next usage reply, every 5 s or later.
   useInterval(
     () => {
       setTick((tick) => tick + 1);
     },
-    isStale ? 1000 : null
+    isStale || runningCell ? 1000 : null
   );
 
   /**
@@ -493,6 +657,7 @@ const KernelUsage = (props: {
     kid: string,
     requestId: number,
     statusWhenSent: Kernel.Status,
+    sentAt: number,
     data: any
   ) => {
     if (kid !== kernelIdRef.current) {
@@ -559,6 +724,14 @@ const KernelUsage = (props: {
     }
 
     repliedRef.current.add(kid);
+    if (isNumber(content.kernel_memory)) {
+      // Only requests sent after a cell started measure it.
+      for (const cell of props.runningCells.runningCells(kid)) {
+        if (sentAt >= cell.start.getTime()) {
+          addMemorySample(cell, content.kernel_memory);
+        }
+      }
+    }
     setUsage({ ...content, timestamp: new Date(), kernel_id: kid });
     setReason(undefined);
   };
@@ -569,6 +742,7 @@ const KernelUsage = (props: {
     }
     const requestId = ++lastRequestRef.current;
     const statusWhenSent = kernelStatusRef.current;
+    const sentAt = Date.now();
     inFlightRef.current.set(kid, requestId);
     const done = () => {
       if (inFlightRef.current.get(kid) === requestId) {
@@ -578,12 +752,12 @@ const KernelUsage = (props: {
     requestAPI<any>(`get_usage/${kid}`, {}, serverSettings).then(
       (data) => {
         done();
-        applyReply(kid, requestId, statusWhenSent, data);
+        applyReply(kid, requestId, statusWhenSent, sentAt, data);
       },
       (error) => {
         done();
         console.warn(`Kernel usage request failed for ${kid}.`, error);
-        applyReply(kid, requestId, statusWhenSent, {
+        applyReply(kid, requestId, statusWhenSent, sentAt, {
           content: { reason: 'request_failed' },
         });
       }
@@ -604,10 +778,21 @@ const KernelUsage = (props: {
     }
   };
 
+  const updateRunningCell = () => {
+    setRunningCell(
+      props.runningCells.runningCell(contextRef.current?.session?.kernel)
+    );
+  };
+
+  const interrupt = () => {
+    void contextRef.current?.session?.kernel?.interrupt();
+  };
+
   const showKernel = (
     context: ISessionContext,
     kernel: Kernel.IKernelConnection | null | undefined
   ) => {
+    updateRunningCell();
     const kid = kernel?.id;
     setPath(context.session?.model.path);
     setKernelName(context.kernelDisplayName);
@@ -743,7 +928,9 @@ const KernelUsage = (props: {
         current.statusChanged.disconnect(onStatusChanged);
       }
       current = context;
+      contextRef.current = context;
       if (!context) {
+        setRunningCell(null);
         kernelIdRef.current = undefined;
         setKernelId(undefined);
         setUsage(undefined);
@@ -756,15 +943,51 @@ const KernelUsage = (props: {
     };
 
     props.tracker.currentChanged.connect(onCurrentChanged);
+    props.runningCells.changed.connect(updateRunningCell);
     onCurrentChanged(props.tracker, props.tracker.currentWidget);
     return () => {
       props.tracker.currentChanged.disconnect(onCurrentChanged);
+      props.runningCells.changed.disconnect(updateRunningCell);
       if (current) {
         current.kernelChanged.disconnect(onKernelChanged);
         current.statusChanged.disconnect(onStatusChanged);
       }
     };
   }, [props.tracker]);
+
+  // Keep the memory limit used for the card's headroom up to date. It comes
+  // from the same metrics model as the status bar item (`/api/metrics/v1`,
+  // every 5 s by default), so both share one poll. The model is a promise
+  // because it loads settings and asks once before it is ready.
+  useEffect(() => {
+    let model: ResourceUsage.Model | null = null;
+    // Set on cleanup: the promise can resolve after it, and then must not
+    // connect a signal that nothing would disconnect.
+    let disposed = false;
+    const onMetrics = () => {
+      if (model) {
+        setMemoryLimit(memoryLimitOf(model));
+      }
+    };
+    props.metrics
+      .then((m) => {
+        if (disposed) {
+          return;
+        }
+        model = m;
+        model.stateChanged.connect(onMetrics);
+        // Read the current values now instead of waiting for the next update.
+        onMetrics();
+      })
+      .catch((error) => {
+        // Without a limit the card shows no headroom.
+        console.warn('The memory limit could not be read.', error);
+      });
+    return () => {
+      disposed = true;
+      model?.stateChanged.disconnect(onMetrics);
+    };
+  }, [props.metrics]);
 
   if (!kernelId) {
     return (
@@ -861,6 +1084,15 @@ const KernelUsage = (props: {
       </h3>
       {status ? <strong>{status}</strong> : null}
       {kernelInfo}
+      {runningCell ? (
+        <RunningNow
+          cell={runningCell}
+          usage={usage}
+          memoryLimit={memoryLimit}
+          onInterrupt={interrupt}
+          trans={trans}
+        />
+      ) : null}
       <div className={isStale ? TIMEOUT_CLASS : ''}>
         {usage ? (
           <UsageErrorBoundary
@@ -887,16 +1119,22 @@ const KernelUsage = (props: {
 
 export class KernelUsageWidget extends ReactWidget {
   private _tracker: KernelWidgetTracker;
+  private _runningCells: RunningCellTracker;
+  private _metrics: Promise<ResourceUsage.Model>;
   private _panel: KernelUsagePanel;
   private _trans: TranslationBundle;
   constructor(props: {
     tracker: KernelWidgetTracker;
+    runningCells: RunningCellTracker;
+    metrics: Promise<ResourceUsage.Model>;
     panel: KernelUsagePanel;
     trans: TranslationBundle;
     serverSettings?: ServerConnection.ISettings;
   }) {
     super();
     this._tracker = props.tracker;
+    this._runningCells = props.runningCells;
+    this._metrics = props.metrics;
     this._panel = props.panel;
     this._trans = props.trans;
     this._serverSettings = props.serverSettings;
@@ -920,6 +1158,8 @@ export class KernelUsageWidget extends ReactWidget {
       >
         <KernelUsage
           tracker={this._tracker}
+          runningCells={this._runningCells}
+          metrics={this._metrics}
           panel={this._panel}
           trans={this._trans}
           serverSettings={this._serverSettings}
