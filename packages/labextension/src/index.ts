@@ -236,8 +236,10 @@ const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
       notebookTracker,
       consoleTracker,
     });
-    // For the memory limit, from the model the status bar item polls.
-    const metrics = getSharedModel(app, info, settingRegistry);
+    // For the memory limit, from the model the status bar item polls. Only
+    // asked for when a card is shown, so that it doesn't start polling when
+    // the status bar item is disabled and no cell is shown running.
+    const getMetrics = () => getSharedModel(app, info, settingRegistry);
 
     function createPanel() {
       if (!panel || panel.isDisposed) {
@@ -250,7 +252,7 @@ const kernelUsagePlugin: JupyterFrontEndPlugin<void> = {
         panel = new KernelUsagePanel({
           tracker,
           runningCells,
-          metrics,
+          getMetrics,
           trans,
           serverSettings,
         });

@@ -591,7 +591,7 @@ class UsageErrorBoundary extends React.Component<
 const KernelUsage = (props: {
   tracker: KernelWidgetTracker;
   runningCells: RunningCellTracker;
-  metrics: Promise<ResourceUsage.Model>;
+  getMetrics: () => Promise<ResourceUsage.Model>;
   panel: KernelUsagePanel;
   trans: TranslationBundle;
   serverSettings?: ServerConnection.ISettings;
@@ -979,11 +979,16 @@ const KernelUsage = (props: {
     };
   }, [props.tracker]);
 
-  // Keep the memory limit used for the card's headroom up to date. It comes
-  // from the same metrics model as the status bar item (`/api/metrics/v1`,
-  // every 5 s by default), so both share one poll. The model is a promise
-  // because it loads settings and asks once before it is ready.
+  // Keep the memory limit used for the card's headroom up to date while the
+  // card is shown. It comes from the same metrics model as the status bar
+  // item (`/api/metrics/v1`, every 5 s by default), so both share one poll.
+  // The model is only asked for once a card is shown: it starts that poll if
+  // the status bar item is disabled. It is a promise because it loads
+  // settings and asks once before it is ready.
   useEffect(() => {
+    if (!showCard) {
+      return;
+    }
     let model: ResourceUsage.Model | null = null;
     // Set on cleanup: the promise can resolve after it, and then must not
     // connect a signal that nothing would disconnect.
@@ -993,7 +998,8 @@ const KernelUsage = (props: {
         setMemoryLimit(memoryLimitOf(model));
       }
     };
-    props.metrics
+    props
+      .getMetrics()
       .then((m) => {
         if (disposed) {
           return;
@@ -1011,7 +1017,7 @@ const KernelUsage = (props: {
       disposed = true;
       model?.stateChanged.disconnect(onMetrics);
     };
-  }, [props.metrics]);
+  }, [showCard, props.getMetrics]);
 
   if (!kernelId) {
     return (
@@ -1144,13 +1150,13 @@ const KernelUsage = (props: {
 export class KernelUsageWidget extends ReactWidget {
   private _tracker: KernelWidgetTracker;
   private _runningCells: RunningCellTracker;
-  private _metrics: Promise<ResourceUsage.Model>;
+  private _getMetrics: () => Promise<ResourceUsage.Model>;
   private _panel: KernelUsagePanel;
   private _trans: TranslationBundle;
   constructor(props: {
     tracker: KernelWidgetTracker;
     runningCells: RunningCellTracker;
-    metrics: Promise<ResourceUsage.Model>;
+    getMetrics: () => Promise<ResourceUsage.Model>;
     panel: KernelUsagePanel;
     trans: TranslationBundle;
     serverSettings?: ServerConnection.ISettings;
@@ -1158,7 +1164,7 @@ export class KernelUsageWidget extends ReactWidget {
     super();
     this._tracker = props.tracker;
     this._runningCells = props.runningCells;
-    this._metrics = props.metrics;
+    this._getMetrics = props.getMetrics;
     this._panel = props.panel;
     this._trans = props.trans;
     this._serverSettings = props.serverSettings;
@@ -1183,7 +1189,7 @@ export class KernelUsageWidget extends ReactWidget {
         <KernelUsage
           tracker={this._tracker}
           runningCells={this._runningCells}
-          metrics={this._metrics}
+          getMetrics={this._getMetrics}
           panel={this._panel}
           trans={this._trans}
           serverSettings={this._serverSettings}

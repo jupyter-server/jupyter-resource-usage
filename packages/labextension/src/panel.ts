@@ -16,7 +16,7 @@ export class KernelUsagePanel extends StackedPanel {
   constructor(props: {
     tracker: KernelWidgetTracker;
     runningCells: RunningCellTracker;
-    metrics: Promise<ResourceUsage.Model>;
+    getMetrics: () => Promise<ResourceUsage.Model>;
     trans: TranslationBundle;
     serverSettings?: ServerConnection.ISettings;
   }) {
@@ -32,7 +32,7 @@ export class KernelUsagePanel extends StackedPanel {
     const widget = new KernelUsageWidget({
       tracker: props.tracker,
       runningCells: props.runningCells,
-      metrics: props.metrics,
+      getMetrics: props.getMetrics,
       panel: this,
       trans: props.trans,
       serverSettings: props.serverSettings,
