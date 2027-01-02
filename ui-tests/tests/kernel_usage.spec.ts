@@ -739,6 +739,9 @@ test.describe('Running now card', () => {
   });
 
   test('should show how long the cell has been running', async ({ page }) => {
+    // Never answered, so that no reply re-renders the panel: only its own
+    // timer can update the elapsed time.
+    await holdUsageRequests(page);
     // Control the clock.
     await page.clock.install();
     await page.reload();
