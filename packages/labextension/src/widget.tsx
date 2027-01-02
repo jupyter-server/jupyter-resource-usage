@@ -637,17 +637,26 @@ const KernelUsage = (props: {
       blankStateReason?.reason === 'request_failed' ||
       blankStateReason?.reason === 'other');
 
+  // The card is shown only in the view with usage values, not while the
+  // kernel restarts or is stopped, or when it doesn't report usage.
+  const showCard =
+    runningCell !== null &&
+    kernelId !== undefined &&
+    !restarting &&
+    !STOPPED_STATUSES.has(kernelStatus) &&
+    !isUnavailable(blankStateReason);
+
   // Re-render every second while a value that depends on the current time is
   // shown, and stop otherwise (`null`):
   // - stale values: their age, "Last values updated 12 seconds ago";
-  // - a running cell: its elapsed time, "Running now · 18 s".
+  // - the card: the cell's elapsed time, "Running now · 18 s".
   // Both are computed from `Date.now()` when rendering. Without this, they
   // would only change on the next usage reply, every 5 s or later.
   useInterval(
     () => {
       setTick((tick) => tick + 1);
     },
-    isStale || runningCell ? 1000 : null
+    isStale || showCard ? 1000 : null
   );
 
   /**
@@ -1099,7 +1108,7 @@ const KernelUsage = (props: {
       </h3>
       {status ? <strong>{status}</strong> : null}
       {kernelInfo}
-      {runningCell ? (
+      {showCard && runningCell ? (
         <RunningNow
           cell={runningCell}
           usage={usage}
