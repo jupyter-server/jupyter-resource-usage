@@ -836,6 +836,44 @@ test.describe('Running now card', () => {
     await expect(runningCard(page).locator('code')).toHaveText('x = input()');
   });
 
+  test('should show the cell of a console, and not in the notebook sharing its kernel', async ({
+    page,
+  }) => {
+    await page.notebook.createNew();
+    await page.sidebar.openTab(PANEL_ID);
+    await expect(panel(page)).toContainText(/Process ID: \d+/, {
+      timeout: POLL_TIMEOUT,
+    });
+    const notebook = await page.evaluate(() => {
+      const widget = window.jupyterapp.shell.currentWidget as NotebookPanel;
+      return { id: widget.id, path: widget.context.path };
+    });
+
+    // a console with its own connection to the notebook's kernel
+    await page.evaluate(async () => {
+      await window.jupyterapp.commands.execute('notebook:create-console');
+    });
+    await page.waitForFunction(
+      (id) => window.jupyterapp.shell.currentWidget?.id !== id,
+      notebook.id
+    );
+    await page.evaluate(async () => {
+      const console = (window.jupyterapp.shell.currentWidget as any).console;
+      await console.sessionContext.ready;
+      console.promptCell.model.sharedModel.setSource('x = input()');
+      void window.jupyterapp.commands.execute('console:run-forced');
+    });
+    await expect(runningCard(page).locator('code')).toHaveText('x = input()');
+
+    // the notebook and the card are updated together when it is shown
+    await page.evaluate(
+      (id) => window.jupyterapp.shell.activateById(id),
+      notebook.id
+    );
+    await expect(panel(page)).toContainText(`Notebook: ${notebook.path}`);
+    await expect(runningCard(page)).toHaveCount(0);
+  });
+
   test.describe('memory limit', () => {
     test.use({ autoGoto: false });
 
@@ -916,6 +954,45 @@ test.describe('Running now card', () => {
       await expect(
         page.locator('.jp-Cell .jp-OutputArea-output').first()
       ).toContainText('KeyboardInterrupt');
+    });
+
+    test('should interrupt the kernel of the notebook shown', async ({
+      page,
+    }) => {
+      await page.notebook.createNew();
+      await page.notebook.setCell(0, 'code', 'import time\ntime.sleep(600)');
+      await page.sidebar.openTab(PANEL_ID);
+      await runSelectedCells(page);
+      await expect(runningCard(page)).toBeVisible();
+      const firstId = await page.evaluate(
+        () => window.jupyterapp.shell.currentWidget!.id
+      );
+
+      await page.notebook.createNew();
+      await page.waitForFunction(
+        (id) => window.jupyterapp.shell.currentWidget?.id !== id,
+        firstId
+      );
+      await page.notebook.setCell(0, 'code', 'import time as t\nt.sleep(600)');
+      await runSelectedCells(page);
+      await expect(runningCard(page).locator('code')).toHaveText(
+        'import time as t'
+      );
+
+      await runningCard(page)
+        .getByRole('button', { name: 'Interrupt' })
+        .click();
+      await expect(runningCard(page)).toHaveCount(0);
+      await expect(
+        page.locator('.jp-NotebookPanel:visible .jp-OutputArea-output').first()
+      ).toContainText('KeyboardInterrupt');
+
+      // the other notebook's cell is still running
+      await page.evaluate(
+        (id) => window.jupyterapp.shell.activateById(id),
+        firstId
+      );
+      await expect(runningCard(page).locator('code')).toHaveText('import time');
     });
 
     test('should follow a new kernel after one of two views of a notebook is closed', async ({
