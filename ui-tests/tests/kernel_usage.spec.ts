@@ -854,7 +854,9 @@ test.describe('Running now card', () => {
       await page.goto();
       await runCell(page);
 
-      await expect(headroom(page)).toHaveText('⚠ 1.00 GB headroom left');
+      await expect(headroom(page)).toHaveText(
+        '⚠ 1.00 GB left before the server memory limit'
+      );
       await expect(headroom(page)).toHaveAttribute(
         'title',
         'Memory limit of the server and all its kernels: 4.00 GB'
@@ -870,7 +872,7 @@ test.describe('Running now card', () => {
       await runCell(page);
 
       await expect(headroom(page)).toHaveText(
-        '⚠ 1.00 GB over the memory limit'
+        '⚠ 1.00 GB over the server memory limit'
       );
       await expect(headroom(page)).toHaveAttribute(
         'title',

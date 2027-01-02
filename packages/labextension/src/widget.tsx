@@ -498,8 +498,14 @@ const RunningNow = (props: {
       >
         <span aria-hidden="true">⚠ </span>
         {left > 0
-          ? trans.__('%1 headroom left', formatForDisplay(left))
-          : trans.__('%1 over the memory limit', formatForDisplay(-left))}
+          ? trans.__(
+              '%1 left before the server memory limit',
+              formatForDisplay(left)
+            )
+          : trans.__(
+              '%1 over the server memory limit',
+              formatForDisplay(-left)
+            )}
       </div>
     );
   }
@@ -520,7 +526,9 @@ const RunningNow = (props: {
           </span>
         ) : null}
       </div>
-      <code className={`${RUNNING_CLASS}-code`}>{firstLine}</code>
+      <code className={`${RUNNING_CLASS}-code`} title={firstLine}>
+        {firstLine}
+      </code>
       {memory}
       {headroom}
       <div className={`${RUNNING_CLASS}-note`}>
