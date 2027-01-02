@@ -53,6 +53,12 @@ type Usage = {
 const POLL_INTERVAL_SEC = 5;
 
 /**
+ * A first sample taken later than this after the cell started is not shown as
+ * the memory at the start: two polls, so one slow reply is still allowed.
+ */
+const FIRST_SAMPLE_MAX_DELAY = 2 * POLL_INTERVAL_SEC * 1000;
+
+/**
  * The IPyKernel version the panel asks for, in the kernel's and in the
  * server's environment. It is the version the server checks for in its own
  * environment (see `USAGE_IS_SUPPORTED` in `api.py`).
@@ -430,7 +436,8 @@ const RunningNow = (props: {
   trans: TranslationBundle;
 }) => {
   const { cell, usage, memoryLimit, onInterrupt, trans } = props;
-  const { first, peak, latest } = cell.memory;
+  const { first, firstAt, peak, latest } = cell.memory;
+  const start = cell.start.getTime();
   const firstLine =
     cell.code.split('\n').find((line) => line.trim() !== '') ?? '';
 
@@ -452,7 +459,15 @@ const RunningNow = (props: {
           {labelled(trans.__('Peak so far:'), peak)}
         </div>
         <div className={`${RUNNING_CLASS}-row`}>
-          {labelled(trans.__('Started at:'), first)}
+          {labelled(
+            firstAt !== null && firstAt - start > FIRST_SAMPLE_MAX_DELAY
+              ? trans.__(
+                  'First sample, %1 after start:',
+                  formatDuration(firstAt - start, trans)
+                )
+              : trans.__('Started at:'),
+            first
+          )}
         </div>
       </>
     );
@@ -496,7 +511,7 @@ const RunningNow = (props: {
           <span aria-hidden="true">▷ </span>
           {trans.__(
             'Running now · %1',
-            formatDuration(Date.now() - cell.start.getTime(), trans)
+            formatDuration(Date.now() - start, trans)
           )}
         </span>
         {cell.executionCount !== null ? (
@@ -728,7 +743,7 @@ const KernelUsage = (props: {
       // Only requests sent after a cell started measure it.
       for (const cell of props.runningCells.runningCells(kid)) {
         if (sentAt >= cell.start.getTime()) {
-          addMemorySample(cell, content.kernel_memory);
+          addMemorySample(cell, content.kernel_memory, sentAt);
         }
       }
     }

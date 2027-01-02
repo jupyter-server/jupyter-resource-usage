@@ -752,6 +752,33 @@ test.describe('Running now card', () => {
     await expect(runningCard(page)).toContainText(/Running now · 2 min \d+ s/);
   });
 
+  test('should not show a sample taken long after the start as the memory at the start', async ({
+    page,
+  }) => {
+    // Control the clock.
+    await page.clock.install();
+    await page.reload();
+    await page.notebook.createNew();
+    await page.notebook.setCell(0, 'code', 'x = input()');
+    // the panel is closed, so nothing is sampled while the cell runs
+    await runSelectedCells(page);
+    // the kernel started the cell
+    await page.waitForFunction(
+      () =>
+        (window.jupyterapp.shell.currentWidget as NotebookPanel).sessionContext
+          .session?.kernel?.status === 'busy'
+    );
+    await page.clock.runFor(60 * 1000);
+
+    await page.sidebar.openTab(PANEL_ID);
+    await page.clock.runFor(POLL_INTERVAL);
+    await expect(runningCard(page)).toContainText(
+      /First sample, 1 min \d+ s after start: \d+\.\d{2} [KMGT]?B/,
+      { timeout: POLL_TIMEOUT }
+    );
+    await expect(runningCard(page)).not.toContainText('Started at:');
+  });
+
   test('should follow the queued cells of "Run All" as the kernel starts them', async ({
     page,
   }) => {

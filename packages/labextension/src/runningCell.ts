@@ -13,6 +13,11 @@ import { IWidgetWithSession } from './types';
  */
 export interface IMemorySamples {
   first: number | null;
+  /**
+   * When the request of the first sample was sent, in ms since the epoch.
+   * Later than the start when the panel was closed or showed another kernel.
+   */
+  firstAt: number | null;
   peak: number | null;
   latest: number | null;
 }
@@ -45,12 +50,18 @@ export interface IRunningCell {
 }
 
 /**
- * Add a kernel memory sample, in bytes, to a running cell.
+ * Add a kernel memory sample, in bytes, measured by a request sent at
+ * `sentAt` (ms since the epoch), to a running cell.
  */
-export function addMemorySample(cell: IRunningCell, bytes: number): void {
+export function addMemorySample(
+  cell: IRunningCell,
+  bytes: number,
+  sentAt: number
+): void {
   const { memory } = cell;
   if (memory.first === null) {
     memory.first = bytes;
+    memory.firstAt = sentAt;
   }
   memory.peak = Math.max(memory.peak ?? bytes, bytes);
   memory.latest = bytes;
@@ -294,7 +305,7 @@ export class RunningCellTracker {
           code,
           start: new Date(),
           executionCount: null,
-          memory: { first: null, peak: null, latest: null },
+          memory: { first: null, firstAt: null, peak: null, latest: null },
         };
         this._changed.emit(kernel);
       } else if (state === 'idle') {
